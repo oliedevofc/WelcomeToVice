@@ -1,0 +1,159 @@
+# WelcomeToVice
+
+<p align="center">
+  <img src="https://raw.githubusercontent.com/oliedevofc/WelcomeToVice/imagens/readme/01_por_do_sol.jpg" alt="Jason on the balcony of his house at sunset" width="100%">
+</p>
+
+Runs an Xbox Series title on Windows. The engine is the core of
+[LARP](https://github.com/gamingwithhomie/larp) with our changes, split into the
+same DLLs the console has: the game starts from its own program, and each Xbox
+DLL it asks for does its own job on the PC. A launcher in the style of the Xbox
+home screen checks your PC, prepares everything and keeps a diary of how each
+game session ran.
+
+![GPU](https://img.shields.io/badge/GPU-RTX%205070-444?style=flat-square)
+![CPU](https://img.shields.io/badge/CPU-Ryzen%207%207800X3D-444?style=flat-square)
+![RAM](https://img.shields.io/badge/RAM-32%20GB-444?style=flat-square)
+![License](https://img.shields.io/badge/license-GPL--3.0-444?style=flat-square)
+
+> **No game files.** This repository has no file, code or asset of the game. You
+> need your own copy, taken from your own console. We do not distribute or
+> approve the unauthorized distribution of protected material. The project has
+> no link to the game's developer or publisher.
+
+> **Version 0.8.0 is not out yet.** This README shows what comes with it: the
+> engine as DLLs, the new launcher, the logbook and the performance diary. Its
+> code and its download will be here and in
+> [Releases](https://github.com/oliedevofc/WelcomeToVice/releases) when it comes
+> out. The older versions were removed.
+
+## How it works
+
+```mermaid
+flowchart LR
+    A["Your copy<br/>of the game"] --> B["The game's own program"]
+    B --> C["11 Xbox DLLs<br/>(ours, on the PC)"]
+    C --> D["Direct3D 12<br/>+ DLSS"]
+    D --> E["Screen"]
+```
+
+- **The engine as DLLs.** `d3d12_xs.dll` is the engine (LARP's core with our
+  changes). The other ten (`xmem`, `chad`, `xg_xs`, `XboxBvhBuilder`, `XCRDAPI`,
+  `amd_fidelityfx_loader_xbox`, `libHttpClient.GDK`, `xapu`, `AcpHal`,
+  `Bink2Scarlett`) each carry their own functions. No host program of ours sits in
+  between.
+- **The game's own program**, copied unchanged from your copy, opens the game.
+- **English by default**, with Brazilian Portuguese when Windows is in
+  Portuguese: the launcher, the in-game menus and the game itself follow the
+  system language.
+
+## In the game
+
+<table>
+  <tr>
+    <td width="42%" valign="top"><img src="https://raw.githubusercontent.com/oliedevofc/WelcomeToVice/imagens/readme/24_logbook.jpg" alt="The logbook (F1)"></td>
+    <td width="58%" valign="top">
+      <b>Logbook (F1, or LB + RB + Down on the controller)</b>
+      <ul>
+        <li>This session so far: average FPS, the worst 1% and stutters per minute.</li>
+        <li><b>Mark this place</b>: stuttered somewhere? Mark it. The mark goes to the launcher's diary and to <b>Go to</b>.</li>
+        <li><b>Go to</b>: the map point, your marks, back to where you were, up 3 m (out of a hole) and the known places.</li>
+      </ul>
+      <br>
+      <img src="https://raw.githubusercontent.com/oliedevofc/WelcomeToVice/imagens/readme/25_pill.jpg" alt="The performance pill (F3)">
+      <br>
+      <b>Performance pill (F3)</b>: FPS, the worst 1% of the last minute and a line of the last frames. The bar turns amber when the game stutters. With frame generation it shows the FPS on screen too, and the bigger size adds RAM and VRAM.
+    </td>
+  </tr>
+</table>
+
+The pictures above are drawn by the engine's own tests, with example numbers.
+
+Also in the engine: DLSS in place of the game's upscaler (FSR on other cards),
+frame generation, the game's own Graphics tab, native keyboard and mouse,
+PlayStation controllers (DualShock 4 and DualSense) and achievements kept on
+your PC.
+
+## The launcher
+
+<p align="center">
+  <img src="https://raw.githubusercontent.com/oliedevofc/WelcomeToVice/imagens/readme/20_launcher_home.jpg" alt="Launcher: Home with the performance diary" width="100%">
+  <br><sub>Home: Play, Prepare all and the performance diary (example numbers; the game's art is blurred here)</sub>
+</p>
+
+**Performance diary.** Every game session is saved on your PC. Home shows the
+last ones side by side: average FPS, the worst 1%, stutters per minute and the
+places you marked in the logbook. Under the last session, **What changed** lists
+what is different from the one before (engine, graphics driver, settings), so a
+better or worse session has a reason next to it.
+
+<table>
+  <tr>
+    <td width="50%"><img src="https://raw.githubusercontent.com/oliedevofc/WelcomeToVice/imagens/readme/21_launcher_to_play.jpg" alt="Launcher: To play"></td>
+    <td width="50%"><img src="https://raw.githubusercontent.com/oliedevofc/WelcomeToVice/imagens/readme/22_launcher_image.jpg" alt="Launcher: Image"></td>
+  </tr>
+  <tr>
+    <td align="center">To play: what is required and what is optional</td>
+    <td align="center">Image: Xbox presets, DLSS and frame generation</td>
+  </tr>
+</table>
+
+- **To play** checks Windows, the graphics card, your copy, the engine, memory
+  and disk space, and offers what is optional: DLSS (NVIDIA's Streamline SDK),
+  a newer graphics driver, the MFG Unlocker and adding the game to Steam as a
+  non-Steam game.
+- **Image** has presets like the consoles (Light, Series S, Series X), DLSS and
+  its model, and frame generation.
+- **Settings** has every engine option, with what each one does.
+- Works with a controller (Xbox or PlayStation), keyboard and mouse.
+- The background art comes from your copy of the game, read on the spot.
+  Nothing from the game is in the launcher.
+
+## How to play
+
+You need Windows 10 (version 2004 or later) or 11, 64-bit, a Direct3D 12
+graphics card, about 30 GB free on a fast disk and your own copy of the game.
+
+```mermaid
+flowchart LR
+    A["Folders:<br/>your copy"] --> B["To play:<br/>what is missing"]
+    B --> C["Prepare all"]
+    C --> D["First session"]
+    D --> E["Play"]
+```
+
+1. In **Folders**, choose your copy of the game. The cache, the saves and your
+   copy stay outside the project folder.
+2. In **To play**, see what is missing. Nothing is installed without your OK.
+3. On **Home**, click **Prepare all**. The launcher downloads LARP's replacement
+   shaders from LARP's own Release (they do not ship with WelcomeToVice) and
+   prepares shaders and pipelines.
+4. Click **Play**. The first session is slow while the engine records the
+   pipelines it meets; after you close the game, the launcher prepares them, so
+   the next session stutters less.
+5. In the game, **F1** opens the logbook and **F3** shows the pill.
+
+If something fails, open an
+[issue](https://github.com/oliedevofc/WelcomeToVice/issues) with the text of the
+**Log** page, without game files.
+
+## Credits
+
+<p align="center">
+  <img src="https://raw.githubusercontent.com/oliedevofc/WelcomeToVice/imagens/readme/23_launcher_credits.jpg" alt="Launcher: Credits" width="80%">
+</p>
+
+WelcomeToVice is other people's work with ours on top.
+
+| Project | Role |
+|---|---|
+| [LARP](https://github.com/gamingwithhomie/larp) (CNF and contributors, `GPL-3.0-or-later`) | The engine's core. The full list of the people behind it is in LARP's README |
+| [VIctory](https://github.com/Marvisak/VIctory) (Marvisak and contributors, `GPL-3.0-or-later`) | The project LARP comes from |
+| [Darner](https://github.com/tyr0nsur/Darner) (and contributors, `GPL-3.0-or-later`) | Parts inside LARP: DualSense, button prompts, `nv-profile`, HDR10 and the mouse camera |
+
+DLSS and Streamline are NVIDIA's, and the SDK is not in this repository. Made
+with [Claude Code](https://claude.com/claude-code).
+
+## License
+
+GPL-3.0-or-later, like LARP and VIctory. See [LICENSE](LICENSE).
