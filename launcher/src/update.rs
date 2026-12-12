@@ -400,7 +400,10 @@ pub fn apply(new: &Path, root: &Path, old: Option<&[String]>, keep: &Path, tag: 
         done.changed += 1;
     }
     let now: HashSet<&str> = files.iter().map(String::as_str).collect();
-    for f in old.unwrap_or_default().iter().filter(|f| safe_rel(f) && !now.contains(f.as_str())) {
+    // (Never the launcher itself, which runs: a list that named it, as the one written by hand for 0.8.0 did, stopped
+    // the update to 1.0.0 with "access denied". The launcher changes in `new_launcher`, by renaming.)
+    let launcher = |f: &str| f.eq_ignore_ascii_case(EXE) || f.to_ascii_lowercase().starts_with("welcometovice.exe.");
+    for f in old.unwrap_or_default().iter().filter(|f| safe_rel(f) && !now.contains(f.as_str()) && !launcher(f)) {
         let to = at(root, f);
         if to.is_file() {
             keep_aside(root, f, keep)?;
@@ -808,9 +811,13 @@ mod tests {
         write(new.join("a.txt"), "new a");
         write(new.join("same.txt"), "same");
         write(new.join(r"crates\b.rs"), "b");
-        let old = vec!["a.txt".to_owned(), "same.txt".to_owned(), "gone/x.rs".to_owned(), "../fora.txt".to_owned()];
+        std::fs::write(root.join(EXE), "the launcher").unwrap();
+        let old = vec!["a.txt".to_owned(), "same.txt".to_owned(), "gone/x.rs".to_owned(), "../fora.txt".to_owned(), EXE.to_owned()];
         let done = apply(&new, &root, Some(&old), &keep, "v0.4.0").unwrap();
         assert_eq!(done, Applied { changed: 2, removed: 1, kept: 2 });
+        // The launcher stays, though the old list named it and the new one does not.
+        assert_eq!(std::fs::read_to_string(root.join(EXE)).unwrap(), "the launcher");
+        std::fs::remove_file(root.join(EXE)).unwrap();
         assert_eq!(std::fs::read_to_string(root.join("a.txt")).unwrap(), "new a");
         assert_eq!(std::fs::read_to_string(keep.join("a.txt")).unwrap(), "old a");
         assert_eq!(std::fs::read_to_string(keep.join(r"gone\x.rs")).unwrap(), "gone");

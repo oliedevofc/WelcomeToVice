@@ -1,4 +1,4 @@
-//! The `VICTORY_*` settings: a batch file of `set NAME=value` lines (`scripts/ajustes.cmd`, or one of the player's
+//! The `VICTORY_*` and `LARP_*` settings: a batch file of `set NAME=value` lines (`scripts/ajustes.cmd`, or one of the player's
 //! own), and a second one of what the player changed, here or in the title's F1 menu (which writes the same file).
 
 use std::collections::BTreeMap;
@@ -36,7 +36,7 @@ fn set_line(line: &str) -> Option<(String, String)> {
     let rest = rest.strip_prefix('"').map_or(rest, |r| r.trim_end_matches('"'));
     let (name, value) = rest.split_once('=')?;
     let name = name.trim();
-    (name.starts_with("VICTORY_")
+    ((name.starts_with("VICTORY_") || name.starts_with("LARP_"))
         && name.bytes().all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || b == b'_')
         && !PATHS.contains(&name))
     .then(|| (name.to_owned(), value.trim().to_owned()))
@@ -85,9 +85,9 @@ pub fn parse(text: &str) -> Vec<Setting> {
     found
 }
 
-/// `VICTORY_SEND_ASIDE` as `Send aside`.
+/// `VICTORY_SEND_ASIDE` as `Send aside` (and `LARP_SKIP_INTRO` as `Skip intro`).
 pub fn plain_title(name: &str) -> String {
-    let words = name.trim_start_matches("VICTORY_").replace('_', " ").to_lowercase();
+    let words = name.trim_start_matches("VICTORY_").trim_start_matches("LARP_").replace('_', " ").to_lowercase();
     let mut letters = words.chars();
     letters.next().map(|f| f.to_uppercase().collect::<String>() + letters.as_str()).unwrap_or_default()
 }
@@ -132,7 +132,9 @@ pub fn effective(
     if !nvidia {
         NVIDIA.iter().for_each(|n| drop(all.remove(*n)));
     }
-    let asked = all.get("VICTORY_STREAMLINE").is_some_and(|v| v == "1");
+    // (On unless the settings say 0: the engine of 1.0 takes only the folder, as the DLSS models' and Streamline's;
+    // the project's settings no longer have the key.)
+    let asked = all.get("VICTORY_STREAMLINE").is_none_or(|v| v != "0");
     all.remove("VICTORY_STREAMLINE_DIR");
     match streamline {
         Some(dir) if nvidia && asked => {
@@ -158,26 +160,27 @@ pub fn engine_note(root: &Path) -> BTreeMap<String, String> {
 /// The screen's settings: the page Tela and the F1 menu write them; the engine does them (the engine with the screen
 /// module, 3 December 2026: crates/victory-hle/src/modules/screen.rs).
 pub const SCREEN: [&str; 3] = ["VICTORY_WINDOW_MODE", "VICTORY_RESOLUTION", "VICTORY_REFRESH"];
-pub const WINDOW_MODES: [(&str, &str); 3] =
-    [("exclusive", "Tela cheia exclusiva"), ("borderless", "Tela cheia em janela"), ("windowed", "Janela")];
+/// (The engine of 1.0, LARP's core, has no exclusive full screen: it shows `fullscreen` borderless, and it takes no
+/// refresh rate.)
+pub const WINDOW_MODES: [(&str, &str); 2] = [("borderless", "Tela cheia em janela"), ("windowed", "Janela")];
 
 /// The window mode as the engine reads it (either language; the F1 menu may write it), or "" for none: the engine's
-/// own window, and then neither the size nor the rate is used.
+/// own window, and then the size is not used. The exclusive full screen of the older engines is borderless now.
 pub fn window_mode(value: &str) -> &'static str {
     match value.trim().to_ascii_lowercase().replace([' ', '_'], "-").as_str() {
         "windowed" | "window" | "janela" => "windowed",
         "borderless" | "sem-borda" | "semborda" | "janela-sem-borda" | "tela-cheia-em-janela" => "borderless",
-        "exclusive" | "fullscreen" | "exclusiva" | "tela-cheia" | "tela-cheia-exclusiva" => "exclusive",
+        "exclusive" | "fullscreen" | "exclusiva" | "tela-cheia" | "tela-cheia-exclusiva" => "borderless",
         _ => "",
     }
 }
 
-/// Whether the engine uses that screen setting in that mode: the size in a window and in the exclusive full screen,
-/// the rate only in the exclusive one (borderless covers the display as it is).
+/// Whether the engine uses that screen setting in that mode: the size only in a window (borderless covers the
+/// display as it is); the rate never (the engine of 1.0 takes none).
 pub fn screen_used(name: &str, mode: &str) -> bool {
     match name {
-        "VICTORY_RESOLUTION" => matches!(window_mode(mode), "windowed" | "exclusive"),
-        "VICTORY_REFRESH" => window_mode(mode) == "exclusive",
+        "VICTORY_RESOLUTION" => window_mode(mode) == "windowed",
+        "VICTORY_REFRESH" => false,
         _ => true,
     }
 }
@@ -354,17 +357,17 @@ mod tests {
     fn the_package_says_what_shaders_depend_on() {
         let root = std::env::temp_dir().join(format!("wtv-motor-{}", std::process::id()));
         std::fs::create_dir_all(root.join("motor")).unwrap();
-        let all = changes("set VICTORY_SHADER_OPT=1\r\nset VICTORY_NEW=2\r\nset VICTORY_THIN=1\r\n");
         std::fs::write(root.join(ENGINE_NOTE), "# nota\r\nversao=v0.6.0\r\ntradutor=41\r\nchaves=VICTORY_NEW VICTORY_X\r\n").unwrap();
         assert_eq!(engine_note(&root)["versao"], "v0.6.0");
         std::fs::remove_dir_all(&root).unwrap();
         assert_eq!(shown("VICTORY_WINDOW_MODE", "borderless").as_deref(), Some("Tela cheia em janela"));
         assert_eq!(shown("VICTORY_RESOLUTION", "2560x1440").as_deref(), Some("2560 × 1440"));
         assert_eq!(shown("VICTORY_REFRESH", ""), None);
-        assert_eq!(shown("VICTORY_WINDOW_MODE", " Tela cheia exclusiva ").as_deref(), Some("Tela cheia exclusiva"));
+        assert_eq!(shown("VICTORY_WINDOW_MODE", " Tela cheia exclusiva ").as_deref(), Some("Tela cheia em janela"));
         assert_eq!(window_mode("tela_cheia_em_janela"), "borderless");
         assert_eq!(window_mode("cheia"), "");
-        assert!(screen_used("VICTORY_RESOLUTION", "janela") && screen_used("VICTORY_REFRESH", "exclusive"));
+        assert!(screen_used("VICTORY_RESOLUTION", "janela") && !screen_used("VICTORY_REFRESH", "exclusive"));
+        assert!(!screen_used("VICTORY_RESOLUTION", "exclusive"));
         assert!(!screen_used("VICTORY_REFRESH", "windowed") && !screen_used("VICTORY_RESOLUTION", "borderless"));
         assert!(!screen_used("VICTORY_RESOLUTION", "") && screen_used("VICTORY_WINDOW_MODE", ""));
     }
@@ -378,5 +381,12 @@ mod tests {
         assert_eq!(without["VICTORY_BVH_BUILDER"], "1");
         let with = effective(&base, &over, true, Some(Path::new("S")));
         assert!(with.contains_key("VICTORY_LDS_REGIONS") && with["VICTORY_STREAMLINE_DIR"] == "S" && with["VICTORY_DLSS"] == "1");
+        // Settings without the key (the project's of 1.0): the folder still goes; 0 keeps it back.
+        let lean = parse("set VICTORY_KEYS_NATIVE=1\r\nset LARP_SKIP_INTRO=0\r\n");
+        let all = effective(&lean, &BTreeMap::new(), true, Some(Path::new("S")));
+        assert_eq!(all["VICTORY_STREAMLINE_DIR"], "S");
+        assert_eq!(all["LARP_SKIP_INTRO"], "0");
+        let off = effective(&lean, &changes("set VICTORY_STREAMLINE=0\r\n"), true, Some(Path::new("S")));
+        assert!(!off.contains_key("VICTORY_STREAMLINE_DIR"));
     }
 }

@@ -345,6 +345,11 @@ impl Ctx {
                 all.insert(name.into(), dir.display().to_string());
             }
         }
+        // The MFG Unlocker the page Imagem put beside the engine: the engine of 1.0 loads it when told where it is.
+        let mfg = self.root.join(ENGINE_DIR).join(settings::MFG_AS);
+        if mfg.is_file() {
+            all.entry("LARP_MFG_UNLOCKER_DLL".into()).or_insert_with(|| mfg.display().to_string());
+        }
         all
     }
     /// larp's shaders the engine asks for, if its note names them (an engine built here has its own beside it).

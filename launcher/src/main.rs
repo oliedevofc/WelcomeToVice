@@ -186,6 +186,9 @@ pub struct App {
     pub kept: Kept,
     pub card: pc::Card,
     pub base: Vec<Setting>,
+    /// The names in the project's own settings (`scripts\ajustes.cmd`, which comes with the engine): what Ajustes
+    /// shows of a file of the player's own (a `config.cmd`) and of the changes, with any `LARP_*`.
+    pub project: Vec<String>,
     pub over: BTreeMap<String, String>,
     pub ctx: Ctx,
     pub ready: Ready,
@@ -286,6 +289,12 @@ impl App {
     pub fn refresh(&mut self) {
         let before = (self.ready, self.over.clone(), self.base.len(), self.ctx.sdk.clone());
         self.base = settings::parse(&settings::read(&self.base_file()));
+        let project = self.root.join(r"scripts\ajustes.cmd");
+        self.project = if project == self.base_file() {
+            self.base.iter().map(|s| s.name.clone()).collect()
+        } else {
+            settings::parse(&settings::read(&project)).into_iter().map(|s| s.name).collect()
+        };
         self.over = settings::changes(&settings::read(&self.changes_file()));
         let local = std::env::var_os("LOCALAPPDATA").map(PathBuf::from).unwrap_or_default().join("victory");
         let or = |v: String, d: PathBuf| if v.is_empty() { d } else { PathBuf::from(v) };
@@ -1588,6 +1597,7 @@ fn main() {
             kept,
             card: pc::card(),
             base: Vec::new(),
+            project: Vec::new(),
             over: BTreeMap::new(),
             ctx: Ctx::default(),
             ready: Ready::default(),

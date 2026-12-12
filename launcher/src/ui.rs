@@ -865,9 +865,13 @@ fn rows(a: &App) -> Vec<Option<Setting>> {
             value: r.values.first().cloned().unwrap_or_default(),
         })
         .collect();
-    all.extend(a.base.iter().cloned());
+    // Of the project's settings, only what the engine of this version reads: the names in the project's own file,
+    // which comes with the engine (a config.cmd of the player's, or the changes, may still have the older engines'
+    // keys), and any of LARP's.
+    let used = |n: &str| a.project.iter().any(|p| p == n) || n.starts_with("LARP_");
+    all.extend(a.base.iter().filter(|s| used(&s.name)).cloned());
     for (n, v) in &a.over {
-        if !all.iter().any(|s| s.name == *n) && !SCREEN.contains(&n.as_str()) {
+        if used(n) && !all.iter().any(|s| s.name == *n) && !SCREEN.contains(&n.as_str()) {
             all.push(Setting {
                 name: n.clone(),
                 title: format!("{} ({n})", plain_title(n)),
@@ -2176,22 +2180,21 @@ fn prepare(a: &App, p: &mut Pen, w: f32) {
 fn display(a: &App, p: &mut Pen, w: f32) {
     p.heading("Tela", "Como o jogo aparece. Vale na próxima vez que abrir o jogo.", w);
     let lw = (w * 0.56).floor().min(1100.0);
-    // (Only what the engine uses in the mode chosen: no size borderless, the rate only in the exclusive one.)
+    // (Only what the engine uses in the mode chosen: no size borderless. The engine of 1.0 has no exclusive full
+    // screen and takes no refresh rate.)
     let mode = a.value("VICTORY_WINDOW_MODE").0;
     let rows: Vec<(&str, &str, &str)> = [
         (
             "VICTORY_WINDOW_MODE",
             "Modo",
-            "Tela cheia exclusiva: o jogo toma a tela, com resolução e taxa próprias. Tela cheia em janela: sem borda, na \
-             resolução da área de trabalho; troca de janela rápido. Janela: com borda, do tamanho da resolução. Do \
-             motor: a janela de sempre, encaixada na área de trabalho.",
+            "Tela cheia em janela: sem borda, na resolução da área de trabalho; troca de janela rápido. Janela: com borda, \
+             do tamanho da resolução. Do motor: o que o menu do jogo escolher.",
         ),
         (
             "VICTORY_RESOLUTION",
             "Resolução",
-            "As que o Windows lista para esta tela. Na tela cheia exclusiva, o jogo desenha nesta resolução. Na janela, é o tamanho dela (fixo; não muda com o mouse).",
+            "As que o Windows lista para esta tela: o tamanho da janela (fixo; não muda com o mouse).",
         ),
-        ("VICTORY_REFRESH", "Taxa de atualização", "As que a tela tem na resolução escolhida (só na tela cheia exclusiva)."),
     ]
     .into_iter()
     .filter(|r| crate::settings::screen_used(r.0, &mode))
@@ -2203,14 +2206,8 @@ fn display(a: &App, p: &mut Pen, w: f32) {
         p.setting(a, bx(LEFT, y, lw, ROW), &s);
         y += ROW + 10.0;
     }
-    let unused = 3 - rows.len();
-    if unused > 0 {
-        let word = if unused == 2 {
-            "A resolução vale na janela e na tela cheia exclusiva; a taxa, só na exclusiva."
-        } else {
-            "A taxa só vale na tela cheia exclusiva."
-        };
-        p.text(bx(LEFT + 4.0, y + 2.0, lw, 30.0), word, p.font(F::Text, 16.0), FAINT);
+    if rows.len() < 2 {
+        p.text(bx(LEFT + 4.0, y + 2.0, lw, 30.0), "A resolução só vale na janela.", p.font(F::Text, 16.0), FAINT);
         y += 32.0;
     }
     p.spaced(bx(LEFT, y + 18.0, lw, 26.0), "ESTE LAUNCHER", 15.0, MINT);
@@ -2260,53 +2257,42 @@ fn display(a: &App, p: &mut Pen, w: f32) {
     }
 }
 
-/// The page Imagem: the Xbox-style preset, the upscaler, the frame generation, the MFG Unlocker and the title's own
-/// Graphics tab (the user, 06/12). Each row writes keys the engine reads at its next start.
+/// The page Imagem: since the engine of 1.0 (12/12), where the picture is chosen (the title's own Settings), and
+/// the MFG Unlocker, which the launcher puts beside the engine. (Until 1.0: the Xbox-style preset, the upscaler, the
+/// frame generation and the title's Graphics tab, the user, 06/12: keys the engine of 1.0 does not read.)
 fn image(a: &App, p: &mut Pen, w: f32) {
     use crate::settings as s;
-    p.heading("Imagem", "Qualidade, DLSS e geração de quadros. Vale na próxima vez que abrir o jogo.", w);
+    p.heading("Imagem", "A imagem se escolhe no próprio jogo. Aqui fica o MFG Unlocker.", w);
     let lw = (w * 0.56).floor().min(1100.0);
     let nvidia = a.card.nvidia;
-    let framegen = a.value(s::FRAMEGEN).0 == "1";
-    let rows: Vec<(&str, &str, &str)> = [
-        (
-            s::PRESET,
-            "Predefinição",
-            "Como no Xbox. Series S: texturas até 1024, resolução interna de 67% e distância de detalhe de 60%. Series X: texturas inteiras, DLAA e toda a distância (pede mais da placa). Leve: abaixo do Series S, para PCs mais fracos. Cada linha abaixo e o menu F1 ainda mudam cada coisa.",
-        ),
-        (
-            s::UPSCALE,
-            if nvidia { "DLSS" } else { "FSR" },
-            "A resolução interna e quem aumenta a imagem. Nativo: o anti-serrilhado do próprio jogo, sem DLSS nem FSR. DLAA: 100%, o mais nítido e o mais pesado. Qualidade, Equilibrado e Desempenho desenham menor e aumentam.",
-        ),
-        (s::DLSS_MODEL, "Modelo do DLSS", "Padrão: o que o driver escolhe. J, K, L e M: os modelos do DLSS; o menu F1 também troca."),
-        (
-            s::FRAMEGEN,
-            "Geração de quadros",
-            "O DLSS cria quadros entre os do jogo: a tela fica mais fluida, com um pouco mais de atraso nos comandos.",
-        ),
-        (
-            s::FRAMEGEN_X,
-            "Quadros gerados",
-            "Quantos quadros a tela mostra por quadro do jogo. Nenhum: carregada, e o menu F1 liga na hora. De 3x para cima só nas RTX 50 (ou com o MFG Unlocker nas outras RTX); o motor fica no máximo que a placa aceita.",
-        ),
-        (
+    // (The engine of 1.0, LARP's core, keeps the picture's options in the title's own Settings and saves them there:
+    // a key from here would fix them in its menu.)
+    p.spaced(bx(LEFT, 226.0, lw, 26.0), "NO JOGO", 15.0, MINT);
+    p.glass(bx(LEFT, 262.0, lw, 104.0), 8.0, CARD, 170);
+    p.wrap(
+        bx(LEFT + 24.0, 278.0, lw - 48.0, 80.0),
+        "O motor 1.0 põe a imagem nas Configurações do próprio jogo: o upscaler (DLSS, FSR ou o do jogo) e a resolução \
+         interna, o modelo do DLSS, a geração de quadros e a predefinição. O que você escolher lá fica salvo para as \
+         próximas partidas.",
+        p.font(F::Text, 18.0),
+        TEXT,
+    );
+    let rows: Vec<(&str, &str, &str)> = if nvidia {
+        vec![(
             s::MFG,
             "MFG Unlocker",
-            "Mod de terceiros (licença MIT) que libera a geração de vários quadros nas RTX antes da série 50. Desligado por padrão; para ligar, baixe-o em github.com/dashdogy/MFG-Unlocker. Use por sua conta.",
-        ),
-        (
-            s::GRAPHICS_TAB,
-            "Aba Gráficos do jogo",
-            "A aba Gráficos nas Configurações do próprio jogo. Desligada, a predefinição daqui e o menu F1 cuidam da imagem.",
-        ),
-    ]
-    .into_iter()
-    .filter(|r| nvidia || ![s::DLSS_MODEL, s::FRAMEGEN, s::FRAMEGEN_X, s::MFG].contains(&r.0))
-    .filter(|r| r.0 != s::FRAMEGEN_X || framegen)
-    .collect();
-    p.spaced(bx(LEFT, 226.0, lw, 26.0), "IMAGEM", 15.0, MINT);
-    let mut y = 262.0;
+            "Mod de terceiros (licença MIT) que libera a geração de vários quadros nas RTX antes da série 50. Ligado, o \
+             launcher o põe ao lado do motor e diz ao motor onde ele está. Baixe-o antes na página Para jogar \
+             (github.com/dashdogy/MFG-Unlocker). Use por sua conta.",
+        )]
+    } else {
+        Vec::new()
+    };
+    let mut y = 394.0;
+    if !rows.is_empty() {
+        p.spaced(bx(LEFT, y, lw, 26.0), "NESTE LAUNCHER", 15.0, MINT);
+        y += 36.0;
+    }
     for &(name, title, help) in &rows {
         let row = Setting { name: name.into(), title: title.into(), group: String::new(), help: help.into(), choices: a.choices(name), value: String::new() };
         p.setting(a, bx(LEFT, y, lw, ROW), &row);
@@ -2317,8 +2303,10 @@ fn image(a: &App, p: &mut Pen, w: f32) {
         (Some(Act::Use(n) | Act::Turn(n, _)), _) | (_, Some(Act::Use(n))) => rows.iter().find(|r| *n == r.0).map(|r| r.2),
         _ => None,
     };
-    let help = shown.unwrap_or("Escolha uma linha: ◄ ► mudam o valor; X (ou Delete) volta ao padrão.");
-    p.wrap(bx(LEFT + 4.0, y, lw - 8.0, 110.0), help, p.font(F::Text, 18.0), if shown.is_some() { TEXT } else { DIM });
+    if !rows.is_empty() {
+        let help = shown.unwrap_or("Escolha uma linha: ◄ ► mudam o valor; X (ou Delete) volta ao padrão.");
+        p.wrap(bx(LEFT + 4.0, y, lw - 8.0, 110.0), help, p.font(F::Text, 18.0), if shown.is_some() { TEXT } else { DIM });
+    }
     // The card, at the right: which upscaler it has.
     let x = LEFT + lw + 56.0;
     let rw = w - x - RIGHT;
@@ -2328,9 +2316,9 @@ fn image(a: &App, p: &mut Pen, w: f32) {
         p.icon(bx(x + 20.0, 282.0, 60.0, 60.0), 0xE7F4, 40.0, TEXT);
         p.wrap(bx(x + 96.0, 284.0, rw - 116.0, 64.0), &a.card.name, p.font(F::Semi, 20.0), TEXT);
         let note = if nvidia {
-            "NVIDIA: o DLSS aumenta a imagem e pode gerar quadros."
+            "NVIDIA: o DLSS aumenta a imagem e pode gerar quadros. Escolha no menu do jogo."
         } else {
-            "Não é NVIDIA: o FSR da AMD aumenta a imagem; sem geração de quadros do DLSS."
+            "Não é NVIDIA: o FSR da AMD aumenta a imagem. Escolha no menu do jogo."
         };
         p.wrap(bx(x + 24.0, 372.0, rw - 48.0, 80.0), note, p.font(F::Text, 16.0), DIM);
     }

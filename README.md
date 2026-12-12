@@ -21,7 +21,7 @@ game session ran.
 > approve the unauthorized distribution of protected material. The project has
 > no link to the game's developer or publisher.
 
-**Version 1.0.0.** Download `WelcomeToVice-Instalador.exe` from
+**Version 1.0.1.** Download `WelcomeToVice-Instalador.exe` from
 [Releases](https://github.com/oliedevofc/WelcomeToVice/releases): it installs
 the launcher, and the launcher downloads the engine (`WelcomeToVice-Motor.zip`)
 and checks every file it gets. The engine's and the launcher's code is in this
@@ -92,24 +92,23 @@ places you marked in the logbook. Under the last session, **What changed** lists
 what is different from the one before (engine, graphics driver, settings), so a
 better or worse session has a reason next to it.
 
-<table>
-  <tr>
-    <td width="50%"><img src="https://raw.githubusercontent.com/oliedevofc/WelcomeToVice/imagens/readme/21_launcher_to_play.jpg" alt="Launcher: To play"></td>
-    <td width="50%"><img src="https://raw.githubusercontent.com/oliedevofc/WelcomeToVice/imagens/readme/22_launcher_image.jpg" alt="Launcher: Image"></td>
-  </tr>
-  <tr>
-    <td align="center">To play: what is required and what is optional</td>
-    <td align="center">Image: Xbox presets, DLSS and frame generation</td>
-  </tr>
-</table>
+<p align="center">
+  <img src="https://raw.githubusercontent.com/oliedevofc/WelcomeToVice/imagens/readme/21_launcher_to_play.jpg" alt="Launcher: To play" width="70%">
+  <br><sub>To play: what is required and what is optional</sub>
+</p>
 
 - **To play** checks Windows, the graphics card, your copy, the engine, memory
   and disk space, and offers what is optional: DLSS (NVIDIA's Streamline SDK),
   a newer graphics driver, the MFG Unlocker and adding the game to Steam as a
   non-Steam game.
-- **Image** has presets like the consoles (Light, Series S, Series X), DLSS and
-  its model, and frame generation.
-- **Settings** has every engine option, with what each one does.
+- **Image**: since 1.0, the picture (the upscaler, DLSS and its model, frame
+  generation and the preset) is chosen in the game's own Settings, which keep
+  it. The launcher's page says so and keeps the MFG Unlocker, which it puts
+  beside the engine.
+- **Screen**: borderless full screen or a window, and the window's size.
+- **Settings** has every engine option, with what each one does, and the few
+  project settings this engine reads: native keyboard and mouse, and skipping
+  the opening.
 - Works with a controller (Xbox or PlayStation), keyboard and mouse.
 - The background art comes from your copy of the game, read on the spot.
   Nothing from the game is in the launcher.
