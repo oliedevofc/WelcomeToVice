@@ -1443,10 +1443,16 @@ impl Worker {
             return self.bad(format!("Não consegui pôr os arquivos em {}: {e}.", to.display()));
         }
         let exe = to.join(update::EXE);
-        let copied = std::env::current_exe().and_then(|me| std::fs::copy(me, &exe));
-        if let Err(e) = copied {
-            return self.bad(format!("Não consegui pôr o launcher em {}: {e}.", exe.display()));
+        // (This launcher first, so that the folder has one even offline; then the version's, if it is another: an
+        // older launcher that installs a newer version must not stay in its place.)
+        let me = std::env::current_exe();
+        let same = me.as_ref().is_ok_and(|m| same_file(m, &exe));
+        if !same {
+            if let Err(e) = me.and_then(|me| std::fs::copy(me, &exe)) {
+                return self.bad(format!("Não consegui pôr o launcher em {}: {e}.", exe.display()));
+            }
         }
+        self.new_launcher(&rel, &to);
         if let Err(e) = update::write_installed(&to, &rel.tag, &files) {
             return self.bad(format!("Não consegui anotar a versão: {e}."));
         }
@@ -1644,12 +1650,15 @@ impl Worker {
     }
 }
 
+/// The console the title sees, always: the Series S (texture and memory settings of the smaller console).
+pub const CONSOLE: &str = "series-s";
+
 /// What `GTAVI.exe` reads beside it: the title's program, to run it, and the settings, so that `GTAVI.exe` opened by
-/// itself plays as Jogar does (what the launcher gives at the start wins over the file). No console: the engine's own
-/// option (Ajustes) chooses it.
+/// itself plays as Jogar does (what the launcher gives at the start wins over the file). The console is always the
+/// Series S (12/12): fixed here, the engine's own option is not used and its menu shows it fixed.
 fn native_ini(c: &Ctx, all: &BTreeMap<String, String>) -> String {
     let mut s = String::from("# Escrito pelo launcher do WelcomeToVice a cada partida: o GTAVI.exe lê este arquivo.\r\n");
-    s += &format!("jogo={}\r\nexecutar=1\r\n", c.exe.display());
+    s += &format!("jogo={}\r\nconsole={CONSOLE}\r\nexecutar=1\r\n", c.exe.display());
     for (name, value) in all {
         let plain = !name.is_empty() && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_');
         let own = matches!(name.as_str(), "jogo" | "console" | "executar" | "registro");
@@ -1683,6 +1692,12 @@ fn progress(line: &str) -> Option<(u64, u64)> {
 pub fn took(since: Instant) -> String {
     let s = since.elapsed().as_secs();
     if s >= 3600 { format!("{}:{:02}:{:02}", s / 3600, s / 60 % 60, s % 60) } else { format!("{:02}:{:02}", s / 60, s % 60) }
+}
+
+/// Whether `a` and `b` are the same file (the same path, whatever its case or slashes).
+fn same_file(a: &Path, b: &Path) -> bool {
+    let plain = |p: &Path| std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf()).to_string_lossy().to_lowercase();
+    plain(a) == plain(b)
 }
 
 /// Whether `path` lies in `root`.
@@ -1790,5 +1805,25 @@ mod tests {
         assert!(c.settings_missing().is_some_and(|w| w.contains("escolhido em Pastas")));
         c.base = settings::parse("rem DLSS ~ 0;1 ~ -\r\nset VICTORY_DLSS=1\r\n");
         assert_eq!(c.settings_missing(), None);
+    }
+
+    /// The console is always the Series S: written in `nativo.ini`, and no setting can put another there.
+    #[test]
+    fn the_console_is_always_the_series_s() {
+        let c = Ctx { exe: PathBuf::from(r"C:\jogo\game_scarlett_master.exe"), ..Ctx::default() };
+        let all: BTreeMap<String, String> =
+            [("console", "series-x"), ("LARP_SKIP_INTRO", "0")].iter().map(|(n, v)| (n.to_string(), v.to_string())).collect();
+        let ini = native_ini(&c, &all);
+        assert_eq!(ini.matches("console=").count(), 1, "{ini}");
+        assert!(ini.contains("\r\nconsole=series-s\r\n"), "{ini}");
+        assert!(ini.contains("LARP_SKIP_INTRO=0\r\n"));
+    }
+
+    #[test]
+    fn a_file_is_itself_whatever_its_case() {
+        let me = std::env::current_exe().unwrap();
+        let upper = PathBuf::from(me.to_string_lossy().to_uppercase());
+        assert!(same_file(&me, &upper));
+        assert!(!same_file(&me, &me.with_file_name("outro.exe")));
     }
 }

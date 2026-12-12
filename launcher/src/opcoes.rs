@@ -15,8 +15,10 @@ use crate::json::{self, Value};
 pub const PREFIX: &str = "motor:";
 /// The option that lets F1 open the Mod Menu in the game.
 /// The engine's options of what was taken out (10/12): the old F1 menu and the old panel's look. The pill and
-/// the new F1 do not read them.
-const GONE: [&str; 4] = ["motor:start:mod_menu", "motor:start:panel_shown", "motor:start:panel_color", "motor:start:panel_small_detail"];
+/// the new F1 do not read them. And the console (12/12): always the Series S, which `nativo.ini` fixes; the picture
+/// is chosen in the game's own Graphics tab.
+const GONE: [&str; 5] =
+    ["motor:start:mod_menu", "motor:start:panel_shown", "motor:start:panel_color", "motor:start:panel_small_detail", "motor:console"];
 
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 

@@ -21,7 +21,7 @@ game session ran.
 > approve the unauthorized distribution of protected material. The project has
 > no link to the game's developer or publisher.
 
-**Version 1.0.1.** Download `WelcomeToVice-Instalador.exe` from
+**Version 1.0.2.** Download `WelcomeToVice-Instalador.exe` from
 [Releases](https://github.com/oliedevofc/WelcomeToVice/releases): it installs
 the launcher, and the launcher downloads the engine (`WelcomeToVice-Motor.zip`)
 and checks every file it gets. The engine's and the launcher's code is in this
@@ -105,6 +105,8 @@ better or worse session has a reason next to it.
   generation and the preset) is chosen in the game's own Settings, which keep
   it. The launcher's page says so and keeps the MFG Unlocker, which it puts
   beside the engine.
+- **Console**: the game always runs as an Xbox Series S, the console whose
+  texture and memory settings fit a PC's graphics card. It is not an option.
 - **Screen**: borderless full screen or a window, and the window's size.
 - **Settings** has every engine option, with what each one does, and the few
   project settings this engine reads: native keyboard and mouse, and skipping
