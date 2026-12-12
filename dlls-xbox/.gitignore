@@ -1,0 +1,6 @@
+*.gerado.h
+*.asm
+*.def
+*.obj
+*.exp
+*.lib

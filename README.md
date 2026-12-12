@@ -5,7 +5,7 @@
 </p>
 
 Runs an Xbox Series title on Windows. The engine is the core of
-[LARP](https://github.com/gamingwithhomie/larp) with our changes, split into the
+[LARP](https://github.com/larpcity/larp) with our changes, split into the
 same DLLs the console has: the game starts from its own program, and each Xbox
 DLL it asks for does its own job on the PC. A launcher in the style of the Xbox
 home screen checks your PC, prepares everything and keeps a diary of how each
@@ -21,11 +21,11 @@ game session ran.
 > approve the unauthorized distribution of protected material. The project has
 > no link to the game's developer or publisher.
 
-> **Version 0.8.0 is not out yet.** This README shows what comes with it: the
-> engine as DLLs, the new launcher, the logbook and the performance diary. Its
-> code and its download will be here and in
-> [Releases](https://github.com/oliedevofc/WelcomeToVice/releases) when it comes
-> out. The older versions were removed.
+**Version 1.0.0.** Download `WelcomeToVice-Instalador.exe` from
+[Releases](https://github.com/oliedevofc/WelcomeToVice/releases): it installs
+the launcher, and the launcher downloads the engine (`WelcomeToVice-Motor.zip`)
+and checks every file it gets. The engine's and the launcher's code is in this
+repository, under the tag of each version.
 
 ## How it works
 
@@ -69,10 +69,15 @@ flowchart LR
 
 The pictures above are drawn by the engine's own tests, with example numbers.
 
+**Native keyboard and mouse (new in 1.0.0).** The keys of a PC game, set in
+the game's own controls menu, one key for one job. The mouse is locked to the
+camera while you play and free in menus: pointing at a row picks it at once,
+and a click opens it, as in a PC game, without stepping through rows like a
+controller.
+
 Also in the engine: DLSS in place of the game's upscaler (FSR on other cards),
-frame generation, the game's own Graphics tab, native keyboard and mouse,
-PlayStation controllers (DualShock 4 and DualSense) and achievements kept on
-your PC.
+frame generation, the game's own Graphics tab, PlayStation controllers
+(DualShock 4 and DualSense) and achievements kept on your PC.
 
 ## The launcher
 
@@ -147,12 +152,22 @@ WelcomeToVice is other people's work with ours on top.
 
 | Project | Role |
 |---|---|
-| [LARP](https://github.com/gamingwithhomie/larp) (CNF and contributors, `GPL-3.0-or-later`) | The engine's core. The full list of the people behind it is in LARP's README |
-| [VIctory](https://github.com/Marvisak/VIctory) (Marvisak and contributors, `GPL-3.0-or-later`) | The project LARP comes from |
+| [LARP](https://github.com/larpcity/larp) (CNF and contributors, `GPL-3.0-or-later`) | The engine's core. The full list of the people behind it is in LARP's README, kept here as [docs/LARP-README.md](docs/LARP-README.md) |
+| VIctory (Marvisak and contributors, `GPL-3.0-or-later`; its repository is no longer on GitHub) | The project LARP comes from |
 | [Darner](https://github.com/tyr0nsur/Darner) (and contributors, `GPL-3.0-or-later`) | Parts inside LARP: DualSense, button prompts, `nv-profile`, HDR10 and the mouse camera |
 
 DLSS and Streamline are NVIDIA's, and the SDK is not in this repository. Made
 with [Claude Code](https://claude.com/claude-code).
+
+## Building from source
+
+The engine builds with the Rust version in `rust-toolchain.toml` and the MSVC
+build tools: `cargo build --locked --release -p wtv-dll` makes
+`target\release\d3d12_xs.dll`, and `dlls-xbox\compilar.cmd` the other ten
+DLLs. `WelcomeToVice.cmd` builds and opens the launcher (`launcher\`, a
+workspace of its own). `launcher\empacotar-motor.ps1` makes a version's
+package. LARP's replacement shaders are not in this repository: they are made
+from the game's programs, and the launcher downloads them from LARP's Release.
 
 ## License
 

@@ -1,0 +1,46 @@
+[package]
+name = "wtv-dll"
+description = "Welcome to Vice, the native start: the engine inside d3d12_xs.dll, beside the title's own executable, which Windows starts."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+# `d3d12_xs.dll`: the engine (the modules of `apps/larp`), loaded by Windows
+# as one of the Xbox DLLs the title's executable imports. The other ten
+# (`dlls-xbox/`) answer their own functions through the table the engine
+# fills. The launcher's tools run through `rundll32` (`comando.rs`).
+[lib]
+name = "d3d12_xs"
+path = "src/lib.rs"
+crate-type = ["cdylib"]
+
+[dependencies]
+larp-core.workspace = true
+larp-pe.workspace = true
+larp-loader.workspace = true
+larp-hle.workspace = true
+larp-shader = { workspace = true, features = ["host"] }
+larp-game.workspace = true
+anyhow.workspace = true
+blake3.workspace = true
+iced-x86.workspace = true
+memchr.workspace = true
+walkdir.workspace = true
+larp-tracy.workspace = true
+tracing.workspace = true
+windows-sys = { workspace = true, features = ["Win32_Foundation", "Win32_Storage_FileSystem", "Win32_System_Console", "Win32_System_Diagnostics_Debug", "Win32_System_Environment", "Win32_System_LibraryLoader", "Win32_System_Memory", "Win32_System_SystemInformation", "Win32_System_SystemServices", "Win32_System_Threading", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
+
+[features]
+diagnostics = [
+    "larp-core/diagnostics",
+    "larp-hle/diagnostics",
+    "larp-loader/diagnostics",
+    "larp-shader/diagnostics",
+]
+tracy = ["larp-tracy/tracy"]
+aftermath = ["larp-hle/aftermath"]
+
+[lints]
+workspace = true
