@@ -205,7 +205,8 @@ fn layer_now(does: Does) -> Option<f32> {
     let now = crate::settings::option_now;
     Some(match does {
         Does::Textures => now(TEXTURE_DETAIL).unwrap_or(0.0) as f32,
-        Does::Scale => scale_place(now(UPSCALER_MODE).unwrap_or(SCALE_DEFAULT)) as f32,
+        // (What was chosen, though it waits for the next start.)
+        Does::Scale => scale_place(crate::settings::option_chosen(UPSCALER_MODE).unwrap_or(SCALE_DEFAULT)) as f32,
         Does::SharpOn | Does::SharpStrength => now(SHARPENING).unwrap_or(0.0) as f32,
         Does::Preset => return None,
     })
@@ -243,6 +244,22 @@ fn taken_as(does: Does, chosen: f32) -> Vec<(&'static str, f64)> {
     }
 }
 
+/// The fields of the title's settings block a level of the preset sets: the
+/// option, the field's place and kind, and the value (the steps of
+/// [`PRESET_MORE`]; none for "none").
+fn preset_fields(chosen: f32) -> Vec<(&'static str, usize, Kind, f64)> {
+    taken_as(Does::Preset, chosen)
+        .into_iter()
+        .filter_map(|(key, to)| {
+            let def = larp_game::settings::SETTINGS.iter().find(|s| s.key == key)?;
+            match def.target {
+                larp_game::settings::Target::Field { at, kind } => Some((key, at, kind, to)),
+                _ => None,
+            }
+        })
+        .collect()
+}
+
 /// The sharpening from its two items: whether, and how strong, to the
 /// layer's steps of 0.1.
 fn sharpening(on: Option<f32>, strength: Option<f32>) -> f64 {
@@ -274,14 +291,16 @@ fn upscaler_text(hash: u32) -> Option<String> {
         "FSR" => "FSR nativo",
         _ => "Nativo",
     };
-    let when = if larp_gpu::dlss::live() { "Vale na hora." } else { "Muda ao reabrir o jogo." };
+    // (The upscaler's quality waits for the next start: changed while the
+    // title runs, the remade renderer could stop it.)
+    let when = "Muda ao reabrir o jogo.";
     Some(match hash {
         0x0B25_DFCF => format!("Qualidade do {u}"),
         0xDA15_102A => format!(
             "Tamanho em que o jogo desenha antes do {u} aumentar a imagem. 1 {native}: 100%. 2 Qualidade: 67%. 3 Equilibrado: 58%. 4 Desempenho: 50%. 5 Ultra desempenho: 33%. Os maiores usam mais memória de vídeo. {when}"
         ),
         0x07BA_EF5D => format!(
-            "Muda juntas a qualidade das texturas e a do {u}. 0 Personalizada: como estão. 1 Baixa. 2 Média. 3 Alta. 4 Ultra. {when}"
+            "Muda juntas as texturas, a qualidade do {u}, as sombras, os reflexos, a água, a vegetação e as distâncias. 0 Personalizada: como estão. 1 Baixa. 2 Média. 3 Alta. 4 Ultra. A qualidade do {u}, as sombras, os reflexos e a luz volumétrica mudam ao reabrir o jogo; o resto vale na hora."
         ),
         _ => format!("Quanto o {u} realça a imagem depois de aumentá-la. Vale na hora."),
     })
@@ -1231,6 +1250,29 @@ unsafe fn write_value(at: usize, kind: u8, value: f32) {
     }
 }
 
+fn field_len(kind: Kind) -> usize {
+    if kind == Kind::Bool { 1 } else { 4 }
+}
+
+/// Puts a value in a field of the title's settings as the layer counts it,
+/// if it can be written there (as the layer's own `settings::write`).
+fn write_field(at: usize, kind: Kind, v: f64) -> bool {
+    if !readable(at, field_len(kind)) {
+        return false;
+    }
+    // SAFETY: readable, `field_len` bytes, in a copy of the settings the
+    // title writes too.
+    unsafe {
+        match kind {
+            Kind::Bool => (at as *mut u8).write(u8::from(v != 0.0)),
+            Kind::U32 => (at as *mut u32).write_unaligned(v as u32),
+            Kind::I32 => (at as *mut i32).write_unaligned(v as i32),
+            Kind::F32 => (at as *mut f32).write_unaligned(v as f32),
+        }
+    }
+    true
+}
+
 /// A field of the title's settings as the layer counts it, if it can be read.
 fn read_field(at: usize, kind: Kind) -> Option<f64> {
     let len = if kind == Kind::Bool { 1 } else { 4 };
@@ -1347,6 +1389,9 @@ unsafe extern "system" fn changed(at: usize) {
         if TOLD.fetch_add(1, Ordering::Relaxed) < TOLD_MAX {
             tracing::info!(setting = s.shown, value, "the title's Settings menu: chosen (done once the settings are saved)");
         }
+        if i == PRESET {
+            preset_shown(value);
+        }
     } else {
         let menu = open.menu;
         drop(open);
@@ -1379,6 +1424,58 @@ unsafe extern "system" fn changed(at: usize) {
             tracing::warn!(%e, "the title's Settings menu: no thread to wait for the settings to be saved");
         }
     });
+}
+
+/// A level of the preset just chosen: the items it moves show it at once
+/// (13/12, Welcome to Vice). Its values go in the menu's copy of the
+/// settings, which the title builds the items of a page from and saves on
+/// "yes"; without them the items kept their old values, and the title saved
+/// those, until the next start. What was chosen in those items before gives
+/// way to the preset. The copy of before stays: "no" puts everything back.
+fn preset_shown(chosen: f32) {
+    let steps = taken_as(Does::Preset, chosen);
+    if steps.is_empty() {
+        return;
+    }
+    let fields: Vec<_> = preset_fields(chosen).into_iter().filter(|f| !crate::settings::fixed(f.0)).collect();
+    let free = |key: &str| !crate::settings::fixed(key);
+    let (textures, scale) = (free(TEXTURE_DETAIL), free(UPSCALER_MODE));
+    let mut open = open_settings();
+    let menu = open.menu;
+    let items = open.at.clone();
+    open.fields.retain(|&(k, _)| !fields.iter().any(|f| f.0 == k));
+    for (i, s) in SETTINGS.iter().enumerate() {
+        if (s.does == Does::Textures && textures) || (s.does == Does::Scale && scale) {
+            open.chosen[i] = None;
+        }
+    }
+    drop(open);
+    if menu == 0 {
+        return;
+    }
+    let mut put = 0;
+    for &(_, at, kind, to) in &fields {
+        if at + field_len(kind) <= SETTINGS_BYTES && write_field(menu + WORKING + at, kind, to) {
+            put += 1;
+        }
+    }
+    let step = |key: &str| steps.iter().find(|k| k.0 == key).map(|k| k.1);
+    for (place, i) in items {
+        let s = &SETTINGS[i];
+        let now = match s.does {
+            Does::Textures if textures => step(TEXTURE_DETAIL).map(|d| d as f32),
+            Does::Scale if scale => step(UPSCALER_MODE).map(|v| scale_place(v) as f32),
+            _ => None,
+        };
+        if let Some(now) = now
+            && readable(place, value_len(s.kind))
+        {
+            // SAFETY: the menu's copy of the value, readable; the title writes it there too.
+            unsafe { write_value(place, s.kind, shown_as(s.does, now, 0.0)) };
+            put += 1;
+        }
+    }
+    tracing::info!(level = chosen, put, "the title's Settings menu: the preset's values put in its items");
 }
 
 /// When the title last wrote its settings (`settings\settings.xml` in its
@@ -1596,6 +1693,20 @@ mod tests {
             for v in steps {
                 assert!(def.choices.iter().any(|c| (c.value - v).abs() < 1e-6), "{key} {v}");
             }
+        }
+        // Each step of the preset but the first two is a field of the
+        // block the menu copies, so the items show it once chosen.
+        for level in 1..=4 {
+            let fields = preset_fields(level as f32);
+            assert_eq!(fields.len(), PRESET_MORE.len(), "{level}");
+            assert!(fields.iter().all(|f| f.1 + field_len(f.2) <= SETTINGS_BYTES), "{level}");
+        }
+        assert!(preset_fields(0.0).is_empty());
+        let mut copy = vec![0u8; SETTINGS_BYTES];
+        let c = copy.as_mut_ptr() as usize;
+        for &(_, at, kind, to) in &preset_fields(4.0) {
+            assert!(write_field(c + at, kind, to));
+            assert_eq!(read_field(c + at, kind), Some(to));
         }
         // Sharpening: off shows the title's strength; on, the layer's.
         assert_eq!((shown_as(Does::SharpOn, 0.0, 1.0), shown_as(Does::SharpStrength, 0.0, 0.6)), (0.0, 0.6));

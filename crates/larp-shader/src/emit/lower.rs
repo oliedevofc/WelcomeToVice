@@ -4482,6 +4482,17 @@ pub(crate) fn resolve_host_float_bits(raw_bits: u32, is_nvidia: bool) -> u32 {
     if is_nvidia { raw_bits & 0b111 } else { 0 }
 }
 
+/// Whether `0 × anything = 0` (`v_mul_legacy_f32`, `v_mac_legacy_f32`,
+/// `v_mad_legacy_f32`) becomes the host's plain product
+/// (`WTV_LEGACY_MUL=plain`, a test: 13/12, Welcome to Vice). Off by default.
+/// Part of the translation: in [`crate::SWITCHES`].
+pub fn plain_legacy_mul() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| {
+        std::env::var("WTV_LEGACY_MUL").is_ok_and(|v| v.trim().eq_ignore_ascii_case("plain"))
+    })
+}
+
 /// Bitmask of enabled host float fast-paths (bit 0: FMax/FMin, bit 1: legacy_mul,
 /// bit 2: med3 clamp). Defaults to `7` (`0b111`) on NVIDIA (and `0` on non-NVIDIA
 /// via [`resolve_host_float_bits`]); override with `LARP_HOST_FLOAT=0` (off) or `1..7`.
@@ -7794,6 +7805,13 @@ impl<'a> Lower<'a> {
             return self.s.m.f32(0);
         }
         let m = self.s.m.bin(c, Bin::Mul, a, b);
+        // `WTV_LEGACY_MUL=plain` (a test, 13/12, Welcome to Vice): the host's
+        // own product, without the compares. It differs from the legacy rule
+        // only where a factor is zero and the other Inf or NaN (NaN for +0)
+        // or negative (-0 for +0).
+        if plain_legacy_mul() {
+            return m;
+        }
         // Both provably finite and non-negative: neither can be Inf/NaN/-0.0, so
         // plain `fmul` is 100% bit-exact everywhere and unlocks hardware FFMA.
         if self.s.m.is_provably_finite_f32(a, 6)

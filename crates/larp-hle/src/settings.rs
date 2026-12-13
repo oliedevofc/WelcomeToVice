@@ -78,7 +78,7 @@ impl Opt {
                 && larp_gpu::hud_layout::virtual_hud() =>
             {
                 if larp_gpu::hud_layout::live() {
-                    When::Reset
+                    larp_game::settings::FRAME_RESET
                 } else {
                     When::Start("the experimental HUD frame reset is unavailable")
                 }
@@ -681,6 +681,14 @@ pub fn option_now(key: &str) -> Option<f64> {
     s.opts.iter().find(|o| o.def.key == key)?.written()
 }
 
+/// The value chosen for option `key` (the environment's or the file's),
+/// which may wait for the next start; none: the default.
+pub fn option_chosen(key: &str) -> Option<f64> {
+    let guard = state();
+    let o = guard.as_ref()?.opts.iter().find(|o| o.def.key == key)?;
+    o.env.as_ref().map(|e| e.1).or_else(|| o.wanted.map(|i| o.def.choices[i].value))
+}
+
 /// Option `key` becomes the choice nearest `value` (within `slack`; none
 /// near, or `value` none: default, the title's own), written to the file and
 /// given to the title as the F10 menu does. Whether it takes effect only at
@@ -705,6 +713,12 @@ pub fn option_set(key: &str, value: Option<f64>, slack: f64) -> Option<bool> {
     let waits = matches!(s.opts[o].when(s.live), When::Start(_));
     menu::change(s, o, pick);
     Some(waits)
+}
+
+/// Whether a variable fixes option `key` (the menus then leave it alone).
+pub fn fixed(key: &str) -> bool {
+    let guard = state();
+    guard.as_ref().and_then(|s| s.opts.iter().find(|o| o.def.key == key)).is_some_and(|o| o.env.is_some())
 }
 
 /// The option that sets the field at `at` of the title's settings block,

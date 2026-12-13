@@ -21,11 +21,14 @@ game session ran.
 > approve the unauthorized distribution of protected material. The project has
 > no link to the game's developer or publisher.
 
-**Version 1.0.3.** Download `WelcomeToVice-Instalador.exe` from
+**Version 1.0.4.** Download `WelcomeToVice-Instalador.exe` from
 [Releases](https://github.com/oliedevofc/WelcomeToVice/releases): it installs
 the launcher, and the launcher downloads the engine (`WelcomeToVice-Motor.zip`)
 and checks every file it gets. The engine's and the launcher's code is in this
 repository, under the tag of each version.
+
+1.0.4 brings newer fixes from LARP: faster texture decoding, steadier ray
+tracing and lighter shadow shaders.
 
 ## How it works
 
