@@ -21,7 +21,7 @@ game session ran.
 > approve the unauthorized distribution of protected material. The project has
 > no link to the game's developer or publisher.
 
-**Version 1.0.2.** Download `WelcomeToVice-Instalador.exe` from
+**Version 1.0.3.** Download `WelcomeToVice-Instalador.exe` from
 [Releases](https://github.com/oliedevofc/WelcomeToVice/releases): it installs
 the launcher, and the launcher downloads the engine (`WelcomeToVice-Motor.zip`)
 and checks every file it gets. The engine's and the launcher's code is in this
@@ -105,6 +105,11 @@ better or worse session has a reason next to it.
   generation and the preset) is chosen in the game's own Settings, which keep
   it. The launcher's page says so and keeps the MFG Unlocker, which it puts
   beside the engine.
+- **Graphics preset** (in the game's own Graphics tab): Low, Medium, High
+  and Ultra each set the textures, the upscaler and 19 of the game's own
+  settings (shadows, reflections, volumetrics, water, trees, grass and draw
+  distances). The tab no longer lists what may stop the game here (the
+  ray-traced shadows and the GPU queues).
 - **Console**: the game always runs as an Xbox Series S, the console whose
   texture and memory settings fit a PC's graphics card. It is not an option.
 - **Screen**: borderless full screen or a window, and the window's size.

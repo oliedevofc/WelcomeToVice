@@ -166,6 +166,33 @@ const SCALE_DEFAULT: f64 = 0.5;
 /// The preset's levels, 1 (low) to 4 (ultra): the texture levels dropped and
 /// the render size.
 const PRESET_LEVELS: [(f64, f64); 4] = [(2.0, 0.5), (1.0, 0.58), (0.0, 2.0 / 3.0), (0.0, 1.0)];
+/// What else each level of the preset sets (13/12, Welcome to Vice): the
+/// title's own graphics settings, by the layer's options, from low to ultra.
+/// The title keeps no table of presets (its preset field has no reader, and
+/// its defaults are one table): these steps are ours. Left out: what may
+/// stop the title or that nothing reads (the frame rates, the queues, the
+/// ray tracing, the texture quality without a reader).
+const PRESET_MORE: [(&str, [f64; 4]); 19] = [
+    ("directional_shadow_quality", [0.0, 1.0, 2.0, 3.0]),
+    ("local_shadow_quality", [0.0, 1.0, 2.0, 3.0]),
+    ("shadow_soft_shadows", [0.0, 1.0, 2.0, 3.0]),
+    ("shadow_grass_shadows", [0.0, 1.0, 2.0, 3.0]),
+    ("reflection_quality", [0.0, 1.0, 2.0, 3.0]),
+    ("mirror_quality", [0.0, 1.0, 2.0, 3.0]),
+    ("volumetrics_quality", [0.0, 1.0, 2.0, 3.0]),
+    ("volumetrics_lighting_quality", [0.0, 1.0, 2.0, 3.0]),
+    ("particle_quality", [0.0, 1.0, 2.0, 3.0]),
+    ("water_quality", [0.0, 1.0, 2.0, 3.0]),
+    ("tree_quality", [0.0, 1.0, 2.0, 3.0]),
+    ("decal_quality", [0.0, 1.0, 2.0, 3.0]),
+    ("pom_quality", [0.0, 1.0, 2.0, 3.0]),
+    ("grass_lod", [0.5, 0.75, 1.0, 1.5]),
+    ("object_detail_distance", [0.75, 1.0, 1.0, 1.5]),
+    ("ssro_sample_count", [1.0, 2.0, 2.0, 4.0]),
+    ("water_reflection_res_x", [256.0, 512.0, 1024.0, 2048.0]),
+    ("water_reflection_res_y", [128.0, 256.0, 512.0, 1024.0]),
+    ("water_reflection_ssr", [0.0, 1.0, 1.0, 1.0]),
+];
 
 /// The place in [`SCALES`] nearest a render size.
 fn scale_place(scale: f64) -> usize {
@@ -204,8 +231,11 @@ fn taken_as(does: Does, chosen: f32) -> Vec<(&'static str, f64)> {
         Does::Scale => vec![(UPSCALER_MODE, SCALES[chosen.round().clamp(0.0, 4.0) as usize])],
         Does::Preset => match chosen.round() as i32 {
             level @ 1..=4 => {
-                let (drop, scale) = PRESET_LEVELS[level as usize - 1];
-                vec![(TEXTURE_DETAIL, drop), (UPSCALER_MODE, scale)]
+                let at = level as usize - 1;
+                let (drop, scale) = PRESET_LEVELS[at];
+                let mut all = vec![(TEXTURE_DETAIL, drop), (UPSCALER_MODE, scale)];
+                all.extend(PRESET_MORE.iter().map(|&(key, steps)| (key, steps[at])));
+                all
             }
             _ => Vec::new(),
         },
@@ -829,7 +859,7 @@ fn text_record(base: usize, text: String) -> usize {
 /// menu); and a level of the advanced part whose name is not known (between
 /// `scalingMode` and `shadowAlphaShadowQuality`, at 0x598 of the block),
 /// which nothing known reads.
-const LEFT_OUT: [(u32, usize); 7] = [
+const LEFT_OUT: [(u32, usize); 14] = [
     (joaat(b"desiredFPS"), 0x6C3_6C8A),
     (joaat(b"anisotropicFiltering"), 0x6C3_6C5E),
     (joaat(b"adapterIndex"), 0x6C3_8975),
@@ -837,6 +867,15 @@ const LEFT_OUT: [(u32, usize); 7] = [
     (joaat(b"vSync"), 0x6C3_8ADD),
     (joaat(b"tripleBuffered"), 0x6C3_8A85),
     (0x909D_3A13, 0x6C3_7E4C),
+    // (13/12, Welcome to Vice: what may stop the title or that this PC decides: the queues, and ray tracing,
+    // which runs no rays here.)
+    (joaat(b"asyncComputeEnabled"), 0x6C3_7643),
+    (joaat(b"transferQueuesEnabled"), 0x6C3_809E),
+    (joaat(b"bvhQuality"), 0x6C3_76A6),
+    (joaat(b"rtDirectionalShadows"), 0x6C3_7D4F),
+    (joaat(b"rtLocalShadows"), 0x6C3_7D86),
+    (joaat(b"rtLODLightShadows"), 0x6C3_7DBD),
+    (joaat(b"rtDynamicShadows"), 0x6C3_7DE9),
 ];
 
 /// Whether an item is built from one of [`LEFT_OUT`] (`list`: as in
@@ -1521,7 +1560,7 @@ mod tests {
         assert_eq!(hashes, [0x8605_863E, 0x9F90_65EE, 0xBFA8_9537, 0x7CEF_DA56, 0x6FA3_00DC]);
         let left: Vec<u32> = LEFT_OUT.iter().map(|l| l.0).collect();
         // (Read from the image at +0x18 of each record, 7/12.)
-        assert_eq!(left, [0x64C0_D88E, 0xC46A_B757, 0x7C9E_4CAC, 0xE666_7002, 0xE9E6_7B25, 0x492F_95E8, 0x909D_3A13]);
+        assert_eq!(left, [0x64C0_D88E, 0xC46A_B757, 0x7C9E_4CAC, 0xE666_7002, 0xE9E6_7B25, 0x492F_95E8, 0x909D_3A13, 0x2FCE_5D4F, 0x53AE_4AF3, 0x6308_04F1, 0x8705_A3E2, 0xDBFC_D010, 0x513D_0A6C, 0xF8D9_E6C0]);
         assert_eq!((SETTINGS[SHARP_ON].does, SETTINGS[SHARP_STRENGTH].does), (Does::SharpOn, Does::SharpStrength));
         assert_eq!(SETTINGS[PRESET].does, Does::Preset);
         for s in &SETTINGS {
@@ -1546,8 +1585,18 @@ mod tests {
         assert_eq!(taken_as(Does::Scale, 9.0), [(UPSCALER_MODE, SCALES[4])]);
         // The preset: none does nothing; ultra is all textures and native.
         assert!(taken_as(Does::Preset, 0.0).is_empty());
-        assert_eq!(taken_as(Does::Preset, 1.0), [(TEXTURE_DETAIL, 2.0), (UPSCALER_MODE, 0.5)]);
-        assert_eq!(taken_as(Does::Preset, 4.2), [(TEXTURE_DETAIL, 0.0), (UPSCALER_MODE, 1.0)]);
+        assert_eq!(taken_as(Does::Preset, 1.0)[..2], [(TEXTURE_DETAIL, 2.0), (UPSCALER_MODE, 0.5)]);
+        assert_eq!(taken_as(Does::Preset, 4.2)[..2], [(TEXTURE_DETAIL, 0.0), (UPSCALER_MODE, 1.0)]);
+        assert_eq!(taken_as(Does::Preset, 2.0).len(), 2 + PRESET_MORE.len());
+        assert!(taken_as(Does::Preset, 1.0).contains(&("directional_shadow_quality", 0.0)));
+        assert!(taken_as(Does::Preset, 4.0).contains(&("water_reflection_res_x", 2048.0)));
+        // Each key is an option of the layer's, and each step one of its choices.
+        for (key, steps) in PRESET_MORE {
+            let def = larp_game::settings::SETTINGS.iter().find(|s| s.key == key).unwrap_or_else(|| panic!("{key}"));
+            for v in steps {
+                assert!(def.choices.iter().any(|c| (c.value - v).abs() < 1e-6), "{key} {v}");
+            }
+        }
         // Sharpening: off shows the title's strength; on, the layer's.
         assert_eq!((shown_as(Does::SharpOn, 0.0, 1.0), shown_as(Does::SharpStrength, 0.0, 0.6)), (0.0, 0.6));
         assert_eq!((shown_as(Does::SharpOn, 0.4, 0.0), shown_as(Does::SharpStrength, 0.4, 0.6)), (1.0, 0.4));
