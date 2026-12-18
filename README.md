@@ -22,7 +22,7 @@ game session ran.
 > approve the unauthorized distribution of protected material. The project has
 > no link to the game's developer or publisher.
 
-**Version 1.0.5.** Download `WelcomeToVice-Instalador.exe` from
+**Version 1.0.5-1.** Download `WelcomeToVice-Instalador.exe` from
 [Releases](https://github.com/oliedevofc/WelcomeToVice/releases): it installs
 the launcher, and the launcher downloads the engine (`WelcomeToVice-Motor.zip`)
 and checks every file it gets. The engine's and the launcher's code is in this
@@ -32,6 +32,9 @@ repository, under the tag of each version.
 tabs on top), splits the game's Graphics settings into two tabs, simple and
 advanced, where the arrows change a value at once, adds a **Save settings**
 row, and redraws the F1 menu.
+
+1.0.5-1 adds the **F7 menu**: time and weather, teleport and the city's
+people and traffic, in the game's own look.
 
 ## How it works
 
@@ -63,6 +66,13 @@ flowchart LR
         <li><b>Game</b>: first-person view and its field of view, people and traffic in the city.</li>
         <li><b>Controls</b> and <b>Keys</b>: mouse, aiming, driving, button prompts and each action's key.</li>
         <li><b>Pill</b>: the size of the performance pill and its alerts.</li>
+      </ul>
+      <b>F7 menu</b> (or RB + down on a controller), new in 1.0.5-1: a panel at the left of the screen.
+      <ul>
+        <li><b>World</b>: the time of day (or a stopped clock) and the weather.</li>
+        <li><b>Teleport</b>: the point marked on the map, known places and ten places of your own.</li>
+        <li><b>City</b>: how many people and cars are on the streets.</li>
+        <li><b>Player</b>, <b>Vehicle</b> and <b>Weapons</b>: coming soon.</li>
       </ul>
       <br>
       <img src="https://raw.githubusercontent.com/oliedevofc/WelcomeToVice/imagens/readme/25_pill.jpg" alt="The performance pill (F3)">

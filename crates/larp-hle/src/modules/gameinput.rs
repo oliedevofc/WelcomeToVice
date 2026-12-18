@@ -413,8 +413,53 @@ fn hotkeys_and_menu(
     back: crate::settings::BackPads,
     chord: bool,
 ) -> (PadState, Vec<KeyState>) {
-    let (pad, keys) = menu_input(pad, perf_key(keys), back, chord);
-    (graphics_pad(pad), alert_key(keys))
+    let keys = perf_key(keys);
+    // Welcome to Vice (17/12): the F7 menu takes all while it shows (never
+    // while F1 shows); the title gets only the step a jump asks for.
+    if !crate::settings::menu_open() {
+        let anything = !keys.is_empty() || pad.pressed();
+        if crate::trainer::poll(trainer_held(&pad, &keys), anything) {
+            mnk::MENU_OPEN.store(true, Ordering::Release);
+            larp_gpu::framewarp::set_menu_locked(true);
+            return (trainer_step(PadState::default()), Vec::new());
+        }
+    }
+    let (pad, keys) = menu_input(pad, keys, back, chord);
+    (trainer_step(graphics_pad(pad)), alert_key(keys))
+}
+
+/// The F7 menu's inputs held on the host's pads (joined) and keyboard: F7,
+/// the arrows, Enter, Backspace and Escape; the d-pad, the left stick, A, B
+/// and the right shoulder (RB + down opens and closes it).
+fn trainer_held(pad: &PadState, keys: &[KeyState]) -> u32 {
+    use crate::trainer as t;
+    const KEYS: [(u8, u32); 8] = [
+        (0x76, t::TOGGLE),
+        (0x26, t::UP),
+        (0x28, t::DOWN),
+        (0x25, t::LEFT),
+        (0x27, t::RIGHT),
+        (0x0D, t::OK),
+        (0x08, t::BACK),
+        (0x1B, t::BACK),
+    ];
+    const BUTTONS: [(u32, u32); 7] = [(UP, t::UP), (DOWN, t::DOWN), (LEFT, t::LEFT), (RIGHT, t::RIGHT), (A, t::OK), (B, t::BACK), (RIGHT_SHOULDER, t::SHOULDER)];
+    let mut held = KEYS.iter().filter(|(vk, _)| keys.iter().any(|k| k.virtual_key == *vk)).fold(0, |all, (_, a)| all | a);
+    held |= BUTTONS.iter().filter(|(bit, _)| pad.buttons & bit != 0).fold(0, |all, (_, a)| all | a);
+    for (on, action) in [(pad.left_y > 0.5, t::UP), (pad.left_y < -0.5, t::DOWN), (pad.left_x < -0.5, t::LEFT), (pad.left_x > 0.5, t::RIGHT)] {
+        if on {
+            held |= action;
+        }
+    }
+    held
+}
+
+/// The step a jump of the F7 menu asks for: forward on the left stick.
+fn trainer_step(mut pad: PadState) -> PadState {
+    if crate::trainer::step() {
+        pad.left_y = 1.0;
+    }
+    pad
 }
 
 /// Welcome to Vice (16/12): on a row of ours of the Graphics tabs (the
@@ -563,10 +608,11 @@ fn menu_chord(pads: &[Option<PadState>; PADS], hid: Option<PadState>) -> bool {
 /// Menu inputs held on the host's pads (joined) and keyboard.
 fn menu_held(pad: &PadState, keys: &[KeyState], back: u32, chord: bool) -> u32 {
     use crate::settings as menu;
-    // Virtual keys: F1, F7, the arrows, Enter, Escape, Tab, Page Up, Page Down.
-    const KEYS: [(u8, u32); 11] = [
+    // Virtual keys: F1, the arrows, Enter, Escape, Tab, Page Up, Page Down.
+    // (F7, VODKA's first-person key, opens the F7 menu since 17/12: the
+    // view is a row of its Jogador page, and of F1's.)
+    const KEYS: [(u8, u32); 10] = [
         (0x70, menu::TOGGLE),
-        (0x76, menu::FIRST_PERSON),
         (0x26, menu::UP),
         (0x28, menu::DOWN),
         (0x25, menu::LEFT),

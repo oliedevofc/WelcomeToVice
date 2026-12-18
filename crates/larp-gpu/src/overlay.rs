@@ -19,6 +19,8 @@
 pub mod advisor;
 mod font;
 mod menu_paint;
+/// Welcome to Vice (17/12): the F7 menu (Menyoo's order, the title's colours).
+pub mod trainer_paint;
 pub mod perf;
 mod pilula;
 pub use pilula::set_screen_label as set_pill_screen_label;
@@ -544,6 +546,9 @@ pub fn menu_slider_column(output: (u32, u32), cursor: [f32; 2], dragging: bool) 
 }
 
 fn slider_column(panel: &Panel, (width, height): (u32, u32), [x, y]: [f32; 2], dragging: bool) -> Option<f32> {
+    if trainer_paint::is_mark(panel) {
+        return None;
+    }
     if menu_paint::caderno(panel) {
         return menu_paint::caderno_slider_column(panel, (width, height), [x, y], dragging);
     }
@@ -1159,8 +1164,12 @@ mod copy {
             // next present.
             let look = d.look?;
             // Welcome to Vice (17/12): the menu in the middle painted with Windows' fonts.
+            let trainer = place == Place::Middle && super::trainer_paint::is_mark(&d.source);
             let caderno = place == Place::Middle && super::menu_paint::caderno(&d.source);
-            let picture = if caderno {
+            let picture = if trainer {
+                let inset = super::trainer_paint::inset(look.scale);
+                super::trainer_paint::picture(look, height.saturating_sub(super::menu_paint::caderno_top(inset) + inset))?
+            } else if caderno {
                 let inset = super::menu_paint::caderno_inset(look.scale);
                 let max_h = height.saturating_sub(super::menu_paint::caderno_top(inset) + inset);
                 super::menu_paint::caderno_picture(&d.source, look, max_h)
@@ -1169,7 +1178,9 @@ mod copy {
             } else {
                 raster(&d.source, look)
             };
-            let inset = if caderno {
+            let inset = if trainer {
+                super::trainer_paint::inset(look.scale)
+            } else if caderno {
                 super::menu_paint::caderno_inset(look.scale)
             } else if place == Place::Middle {
                 0
@@ -1201,6 +1212,7 @@ mod copy {
         let d = drawn.as_mut()?;
         let look = match place {
             // Welcome to Vice (17/12): the F1 at the right, painted as the caderno.
+            Place::Middle if super::trainer_paint::is_mark(&d.source) => super::trainer_paint::look(output.width, output.height),
             Place::Middle if super::menu_paint::caderno(&d.source) => super::menu_paint::caderno_look(output.width, output.height),
             Place::Middle => {
                 let s = scale(&d.source, output.width, output.height);
@@ -1241,6 +1253,8 @@ mod copy {
         }
         let (x, y) = match place {
             // (The caderno has an inset: it goes at the right, near the top.)
+            // (The F7 menu at the left.)
+            Place::Middle if inset > 0 && super::trainer_paint::shown() => (inset, super::menu_paint::caderno_top(inset).min(height - f.Height)),
             Place::Middle if inset > 0 => (width - f.Width - inset, super::menu_paint::caderno_top(inset).min(height - f.Height)),
             Place::Middle => ((width - f.Width) / 2, (height - f.Height) / 2),
             Place::Corner => (inset, corner_y(width, height, f.Width, f.Height, inset, room.reserve_alert)),

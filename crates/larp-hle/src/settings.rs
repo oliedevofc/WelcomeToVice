@@ -489,6 +489,7 @@ pub fn prepare_screen_effects(path: &Path) {
 /// if there is none, and says in the log what it changes. Call before the
 /// title runs.
 pub fn load(path: PathBuf) {
+    crate::trainer::kept_in(&path);
     larp_gpu::overlay::set_pill_screen_label(larp_core::i18n::text("wtv.pilula.screen"));
     let text = match read_settings(&path) {
         Ok(Some(text)) => text,

@@ -16,6 +16,8 @@ pub mod keyboard;
 pub mod inputnames;
 pub mod memcheck;
 mod player_at;
+/// Welcome to Vice (17/12): the F7 menu (Menyoo's order, ours).
+mod trainer;
 pub mod firstperson;
 mod host;
 pub mod modules;
