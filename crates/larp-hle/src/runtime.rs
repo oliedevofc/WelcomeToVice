@@ -15,20 +15,20 @@ pub fn set_main_image(base: usize) {
     crate::game_menu::start(base);
 }
 
-pub fn main_image() -> Option<usize> {
-    match MAIN_IMAGE_BASE.load(Ordering::Acquire) {
-        0 => None,
-        base => Some(base),
-    }
-}
-
-/// The `SizeOfImage` of the image mapped at `base`.
+/// The `SizeOfImage` of the image mapped at `base` (from larpcity/larp#1525).
 pub(crate) fn image_size(base: usize) -> usize {
     // SAFETY: a mapped image keeps its headers: `e_lfanew` at 0x3c, and the
     // 64-bit optional header's `SizeOfImage` at NT headers + 0x50.
     unsafe {
         let nt = base + ((base + 0x3c) as *const u32).read_unaligned() as usize;
         ((nt + 0x50) as *const u32).read_unaligned() as usize
+    }
+}
+
+pub fn main_image() -> Option<usize> {
+    match MAIN_IMAGE_BASE.load(Ordering::Acquire) {
+        0 => None,
+        base => Some(base),
     }
 }
 
@@ -95,23 +95,6 @@ pub struct Title {
     /// Game saves live beside it ([`Title::saves`]).
     pub storage: PathBuf,
     pub storage_bytes: u64,
-    /// The name the console shows (`ShellVisuals DefaultDisplayName`; empty
-    /// if the manifest has none): the title's window shows it.
-    pub name: String,
-}
-
-/// The value of the attribute `DefaultDisplayName` in a manifest, trimmed,
-/// the predefined entities decoded; empty if it has none.
-fn display_name(text: &str) -> String {
-    const KEY: &str = "DefaultDisplayName";
-    let Some(at) = text.find(KEY) else { return String::new() };
-    let Some(after) = text[at + KEY.len()..].trim_start().strip_prefix('=') else { return String::new() };
-    let after = after.trim_start();
-    let Some(quote) = after.chars().next().filter(|c| matches!(c, '"' | '\'')) else { return String::new() };
-    let Some(end) = after[1..].find(quote) else { return String::new() };
-    [("&lt;", "<"), ("&gt;", ">"), ("&quot;", "\""), ("&apos;", "'"), ("&amp;", "&")]
-        .iter()
-        .fold(after[1..1 + end].trim().to_owned(), |t, (entity, c)| t.replace(entity, c))
 }
 
 impl Title {
@@ -132,7 +115,6 @@ impl Title {
             store_id: get("Game/StoreId").unwrap_or_default().to_owned(),
             storage: PathBuf::new(),
             storage_bytes: storage_mb.unwrap_or(0) << 20,
-            name: display_name(text),
         }
     }
 
@@ -212,32 +194,83 @@ pub fn title() -> Title {
         .unwrap_or_default()
 }
 
-/// Gives the process the console's millisecond timers. Titles pace
-/// themselves with short waits (the title's audio mixer sleeps
-/// about 4 ms per 5.3 ms block) and cannot tune the timer on the console;
-/// a desktop process waits in 15.6 ms ticks unless it asks for finer ones,
-/// and Windows 11 drops that request while the window is hidden unless the
-/// process opts out. Process-wide, for the whole run.
+/// Titles pace themselves with short waits (about 4 ms per 5.3 ms mixer
+/// block). Keep millisecond timers even when the window is occluded.
 pub fn use_console_timers() {
     use windows_sys::Win32::Media::timeBeginPeriod;
+
+    disable_ecoqos();
+    // SAFETY: process-wide timer resolution request.
+    unsafe {
+        timeBeginPeriod(1);
+    }
+}
+
+/// LARP_DISABLE_ECOQOS=0 leaves execution speed to Windows while retaining
+/// the timer request. Supply the entire control mask in one process update.
+fn disable_ecoqos() {
+    let setting = std::env::var("LARP_DISABLE_ECOQOS").ok();
+    configure_throttling(setting.as_deref(), set_power_throttling);
+}
+
+fn configure_throttling(setting: Option<&str>, mut apply: impl FnMut(u32) -> bool) {
+    use windows_sys::Win32::System::Threading::{
+        PROCESS_POWER_THROTTLING_EXECUTION_SPEED as SPEED,
+        PROCESS_POWER_THROTTLING_IGNORE_TIMER_RESOLUTION as TIMER,
+    };
+    if setting.map(str::trim) == Some("0") {
+        apply(TIMER);
+    } else if !apply(SPEED | TIMER) {
+        // If the combined update is rejected, apply each opt-out independently
+        // so the 1 ms mixer timer opt-out is never dropped silently.
+        apply(SPEED);
+        apply(TIMER);
+    }
+}
+
+fn set_power_throttling(mask: u32) -> bool {
     use windows_sys::Win32::System::Threading::{
         GetCurrentProcess, PROCESS_POWER_THROTTLING_CURRENT_VERSION,
-        PROCESS_POWER_THROTTLING_IGNORE_TIMER_RESOLUTION, PROCESS_POWER_THROTTLING_STATE,
-        ProcessPowerThrottling, SetProcessInformation,
+        PROCESS_POWER_THROTTLING_STATE, ProcessPowerThrottling, SetProcessInformation,
     };
     let keep = PROCESS_POWER_THROTTLING_STATE {
         Version: PROCESS_POWER_THROTTLING_CURRENT_VERSION,
-        ControlMask: PROCESS_POWER_THROTTLING_IGNORE_TIMER_RESOLUTION,
+        ControlMask: mask,
         StateMask: 0,
     };
-    // SAFETY: plain process settings; `keep` outlives the call.
-    unsafe {
+    // SAFETY: the current process pseudo-handle and state are valid for this call.
+    let ok = unsafe {
         SetProcessInformation(
             GetCurrentProcess(),
             ProcessPowerThrottling,
             (&raw const keep).cast(),
             size_of_val(&keep) as u32,
-        );
-        timeBeginPeriod(1);
+        )
+    };
+    if ok == 0 {
+        let error = std::io::Error::last_os_error();
+        tracing::debug!(mask, %error, "could not set process power throttling");
     }
+    ok != 0
+}
+
+#[cfg(test)]
+#[test]
+fn ecoqos_opt_out_preserves_timers_and_handles_older_windows() {
+    use windows_sys::Win32::System::Threading::{
+        PROCESS_POWER_THROTTLING_EXECUTION_SPEED as SPEED,
+        PROCESS_POWER_THROTTLING_IGNORE_TIMER_RESOLUTION as TIMER,
+    };
+    let masks = |setting, success| {
+        let mut calls = Vec::new();
+        configure_throttling(setting, |mask| {
+            calls.push(mask);
+            success
+        });
+        calls
+    };
+    assert_eq!(masks(None, true), [SPEED | TIMER]);
+    assert_eq!(masks(Some("1"), false), [SPEED | TIMER, SPEED, TIMER]);
+    assert_eq!(masks(Some(" 0 "), true), [TIMER]);
+    assert_eq!(masks(Some("0"), false), [TIMER]);
 }

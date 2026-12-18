@@ -23,12 +23,15 @@ larp-loader.workspace = true
 larp-hle.workspace = true
 larp-shader = { workspace = true, features = ["host"] }
 larp-game.workspace = true
+larp-gpu.workspace = true
+mimalloc.workspace = true
 anyhow.workspace = true
 blake3.workspace = true
 iced-x86.workspace = true
 memchr.workspace = true
 walkdir.workspace = true
 larp-tracy.workspace = true
+larp-ultrawide.workspace = true
 tracing.workspace = true
 windows-sys = { workspace = true, features = ["Win32_Foundation", "Win32_Storage_FileSystem", "Win32_System_Console", "Win32_System_Diagnostics_Debug", "Win32_System_Environment", "Win32_System_LibraryLoader", "Win32_System_Memory", "Win32_System_SystemInformation", "Win32_System_SystemServices", "Win32_System_Threading", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
 

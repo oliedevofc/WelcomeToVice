@@ -55,7 +55,7 @@ const POOL_EMPTY: u32 = 0x1_FFFE;
 
 /// Whether the title's pool of items has room for one more (we never ask
 /// for one it has not).
-fn pool_has_room(base: usize) -> bool {
+pub(super) fn pool_has_room(base: usize) -> bool {
     read_words::<usize>(base + ITEM_POOL, 1)
         .and_then(|p| read_words::<u32>(p[0] + POOL_FREE, 1))
         .is_some_and(|h| h[0] != POOL_EMPTY && h[0] & 0x1_FFFF != POOL_EMPTY)
@@ -65,16 +65,16 @@ fn pool_has_room(base: usize) -> bool {
 /// and the walk: `(settings, &first visitor, &second visitor)`. The first
 /// visitor's object holds the tab at +0x10 and the page at +0x18.
 const WALK_CALL: usize = 0x239_D622;
-const WALK: usize = 0x231_F890;
-const VISITOR_TAB: usize = 0x10;
+pub(super) const WALK: usize = 0x231_F890;
+pub(super) const VISITOR_TAB: usize = 0x10;
 /// The title's Controle tab, where the mouse sliders are.
 const CONTROLE: u32 = 0x8555_6C49;
-const VISITOR_PAGE: usize = 0x18;
+pub(super) const VISITOR_PAGE: usize = 0x18;
 /// A group of a page, found or added: `(page, &{hash, order}) -> group`.
-const GROUP: usize = 0x239_E120;
+pub(super) const GROUP: usize = 0x239_E120;
 /// A row that does something when chosen, added to a group:
 /// `(group, flag, action hash, name hash, description hash)`.
-const ROW: usize = 0x239_E2F0;
+pub(super) const ROW: usize = 0x239_E2F0;
 /// Both functions start `push rsi; push rdi; push rbx` / `push r15; push r14`.
 const GROUP_START: [u8; 3] = [0x56, 0x57, 0x53];
 const ROW_START: [u8; 4] = [0x41, 0x57, 0x41, 0x56];
@@ -247,7 +247,7 @@ pub(super) fn text(hash: u32) -> Option<String> {
 /// `super::key_icons`), where the icon movie has one for it.
 fn cap(i: usize) -> Option<String> {
     let vk = keymap::key(i);
-    larp_game::prompts::key_icon(vk).map(|_| format!("~INPUT_WTVKEY_{vk}~"))
+    super::key_icons::key_icon_vodka(vk).map(|_| format!("~INPUT_WTVKEY_{vk}~"))
 }
 
 /// The rows' items of the page last built (the item and its row), and the
@@ -270,14 +270,14 @@ static FOCUS_ASKED: AtomicU64 = AtomicU64::new(0);
 /// [`QR_PART`] its link with a code to scan, which the title shows in a box
 /// beside the page (the Conta tab's rows). Ours is a copy of the class
 /// without that part (`row_part`), built once.
-const ROW_CLASS: usize = 0x61C_B8F0;
+pub(super) const ROW_CLASS: usize = 0x61C_B8F0;
 const ROW_PARTS: usize = 0x239_FBC0;
 const ROW_PARTS_BASE: usize = 0x239_EF20;
 const QR_PART: u32 = 0x01F1_1DB1;
 static ROW_CLASS_COPY: AtomicUsize = AtomicUsize::new(0);
 /// The item's hashes of its name and description.
-const ITEM_NAME: usize = 0x1C;
-const ITEM_ABOUT: usize = 0x20;
+pub(super) const ITEM_NAME: usize = 0x1C;
+pub(super) const ITEM_ABOUT: usize = 0x20;
 /// Where the title keeps its Settings menu while it is open (`+0x23A5490`
 /// puts it there, `+0x23A59A0`, leaving, puts 0).
 const SETTINGS_OPEN: usize = 0x78A_EF40;
@@ -326,9 +326,60 @@ pub(crate) fn options_changed(option: usize) {
                 line(mechanics::value_name(option).to_owned(), Tone::Value),
             ],
         }
-        .fit(30),
+        // (VODKA: the panel keeps its width)
     );
     OPTION_BOX.store(true, Ordering::Release);
+}
+
+/// The item chosen now, with Settings open.
+pub(super) fn focused_item() -> Option<usize> {
+    let base = BASE.load(Ordering::Acquire);
+    if read_words::<usize>(base + SETTINGS_OPEN, 1).is_none_or(|w| w[0] == 0) {
+        return None;
+    }
+    Some(FOCUS.load(Ordering::Acquire)).filter(|&item| item != 0)
+}
+
+/// Our copy of the row's class, once made (0 before).
+pub(super) fn row_class_made() -> usize {
+    ROW_CLASS_COPY.load(Ordering::Acquire)
+}
+
+/// A box with an option's new value (and a note under it), shown until the
+/// choice moves. (The panel's font has no accents: they are left out.)
+pub(super) fn value_box(name: &str, value: String, note: Option<&str>) {
+    let line = |text: &str, tone| Line { band: Band::Plain, spans: vec![Span { column: 1, text: plain(text), tone }] };
+    let mut rows = vec![
+        Line { band: Band::Title, spans: vec![Span { column: 1, text: plain(name), tone: Tone::Heading }] },
+        line(&value, Tone::Value),
+    ];
+    if let Some(note) = note {
+        rows.push(line(note, Tone::Dim));
+    }
+    overlay::show(Panel { columns: 30, rows });
+    OPTION_BOX.store(true, Ordering::Release);
+}
+
+/// `text` without accents.
+fn plain(text: &str) -> String {
+    text.chars()
+        .map(|c| match c {
+            'á' | 'à' | 'â' | 'ã' => 'a',
+            'Á' | 'À' | 'Â' | 'Ã' => 'A',
+            'é' | 'ê' => 'e',
+            'É' | 'Ê' => 'E',
+            'í' => 'i',
+            'Í' => 'I',
+            'ó' | 'ô' | 'õ' => 'o',
+            'Ó' | 'Ô' | 'Õ' => 'O',
+            'ú' => 'u',
+            'Ú' => 'U',
+            'ç' => 'c',
+            'Ç' => 'C',
+            '—' => '-',
+            c => c,
+        })
+        .collect()
 }
 
 fn option_alive(item: usize, option: usize) -> bool {
@@ -377,7 +428,7 @@ pub(crate) fn layout_changed() {
                         line("Esc cancela.".to_owned(), Tone::Dim),
                     ],
                 }
-                .fit(30),
+                // (VODKA: the panel keeps its width)
             );
             ASKING.store(true, Ordering::Release);
         }
@@ -403,7 +454,7 @@ fn alive(_base: usize, item: usize, row: usize) -> bool {
 ///
 /// # Safety
 /// `base` is the title's image, mapped, none of whose code runs yet.
-pub(super) unsafe fn install(base: usize, room: &mut Room) -> bool {
+pub(super) unsafe fn install(base: usize, room: &mut Room, keys: bool) -> bool {
     // SAFETY: by the caller: everything read lies in the mapped image.
     let same = |rva: usize, bytes: &[u8]| unsafe { std::slice::from_raw_parts((base + rva) as *const u8, bytes.len()) == bytes };
     if !same(GROUP, &GROUP_START) || !same(ROW, &ROW_START) {
@@ -413,7 +464,7 @@ pub(super) unsafe fn install(base: usize, room: &mut Room) -> bool {
     // SAFETY: by the caller; the call is checked first.
     let rows = unsafe { retarget(base + WALK_CALL, base + WALK, walk as Walk as usize, room) };
     // SAFETY: as above.
-    let mouse = rows && super::mouse_items_wanted() && unsafe { mouse_moves(base) };
+    let mouse = rows && keys && super::mouse_items_wanted() && unsafe { mouse_moves(base) };
     MOUSE_MOVED.store(mouse, Ordering::Release);
     // SAFETY: as above; the instruction is checked first.
     let focus = rows && unsafe { relea(base + FOCUS_LEA, base + FOCUS_ASK, focus_asked as FocusAsk as usize, room) };
@@ -443,6 +494,7 @@ unsafe extern "system" fn focus_asked(asked: usize, item: usize, third: usize) -
     }
     follow_layout(base);
     follow_options();
+    super::graphics_tabs::follow();
     if was != item && OPTION_BOX.swap(false, Ordering::AcqRel) {
         overlay::hide();
     }
@@ -510,19 +562,28 @@ unsafe fn relea(at: usize, was: usize, to: usize, room: &mut Room) -> bool {
     true
 }
 
-type Walk = unsafe extern "system" fn(usize, usize, usize);
-type Group = unsafe extern "system" fn(usize, *const [u32; 2]) -> usize;
-type AddRow = unsafe extern "system" fn(usize, u8, u32, u32, u32);
+pub(super) type Walk = unsafe extern "system" fn(usize, usize, usize);
+pub(super) type Group = unsafe extern "system" fn(usize, *const [u32; 2]) -> usize;
+pub(super) type AddRow = unsafe extern "system" fn(usize, u8, u32, u32, u32);
 type Answer = unsafe extern "system" fn(usize, u32) -> usize;
 
 /// In place of the walk over the settings' members in building a page: the
 /// title's walk, then, on a page of our tab, our groups and rows.
 unsafe extern "system" fn walk(settings: usize, first: usize, second: usize) {
     let base = BASE.load(Ordering::Acquire);
+    let visitor = read_words::<usize>(first, 1).and_then(|w| w.first().copied());
+    let tab = visitor.and_then(|v| read_words::<u32>(v + VISITOR_TAB, 1)).and_then(|w| w.first().copied());
+    // Welcome to Vice (16/12): the two Graphics tabs are built in our sections.
+    if let (Some(visitor), Some(kind)) = (visitor, tab.and_then(super::graphics_tabs::kind_of))
+        && super::graphics_tabs_on()
+    {
+        // SAFETY: as the title's walk, with what the title passed.
+        unsafe { super::graphics_tabs::walk(base, settings, first, second, visitor, kind) };
+        return;
+    }
     // SAFETY: the title's own function, with what the title passed.
     unsafe { std::mem::transmute::<usize, Walk>(base + WALK)(settings, first, second) };
-    let Some(visitor) = read_words::<usize>(first, 1).and_then(|w| w.first().copied()) else { return };
-    let Some(tab) = read_words::<u32>(visitor + VISITOR_TAB, 1).and_then(|w| w.first().copied()) else { return };
+    let (Some(visitor), Some(tab)) = (visitor, tab) else { return };
     if tab == MOUSE_TAB {
         if MOUSE_MOVED.load(Ordering::Acquire) {
             // The same page walked as the Controle page: only the sliders are
@@ -638,7 +699,7 @@ unsafe fn options_built(base: usize, page: usize) -> usize {
 }
 
 /// The item put last in `group` (0 if unreadable).
-fn last_item(group: usize) -> usize {
+pub(super) fn last_item(group: usize) -> usize {
     read_words::<u32>(group + 4, 1)
         .and_then(|n| n[0].checked_sub(1))
         .and_then(|last| read_words::<usize>(group + 8, 1).map(|d| d[0] + 8 * last as usize))
@@ -649,7 +710,7 @@ fn last_item(group: usize) -> usize {
 /// Our copy of the row's class (its first method's place), made once: the
 /// word before it and its 12 methods, [1] ours. 0 if the class is not as
 /// we know it.
-fn row_class(base: usize) -> usize {
+pub(super) fn row_class(base: usize) -> usize {
     let have = ROW_CLASS_COPY.load(Ordering::Acquire);
     if have != 0 {
         return have;

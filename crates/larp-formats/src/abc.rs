@@ -1,96 +1,17 @@
-//! The AVM2 bytecode of a Scaleform movie (the body of a `DoABC` tag): enough
-//! to give the movie more classes made like one of its own.
+//! A small writer of AS3 bytecode (ABC, as a `DoABC` tag of a UI movie
+//! carries it): enough to define classes with slots, methods and
+//! constructors, whose code the caller assembles with [`Code`].
 //!
-//! Welcome to Vice: the title's icon movie defines one small class for each
-//! icon (`Main_Button_<n>`, a `SpriteAsset` with an empty constructor and
-//! its own script). [`with_copies`] adds classes made like one of them under
-//! new names, so that new icon sprites can be exported under those names.
-//! Only what such a class is made of is read and written: a class with
-//! traits, method options or exceptions of its own is refused.
+//! Every name is a QName in a package namespace; methods take untyped
+//! parameters and return untyped values. Scope depths follow the way the
+//! title's own movies have their classes compiled: a class whose ancestry
+//! (outermost first, its own base last) is `k` classes long has its class
+//! initialiser start at depth `k + 2` and its constructor and methods at
+//! `k + 3`, each pushing one scope; the script that defines it starts at 1
+//! and pushes the global object and each ancestor.
 
-use std::collections::HashMap;
-use std::ops::Range;
-
-/// Kinds of constant pool names this module copies: a qualified name (a
-/// namespace and a name) and a multiname (a name and a namespace set),
-/// each also as an attribute.
-const QNAME: [u8; 2] = [0x07, 0x0D];
-const MULTINAME: [u8; 2] = [0x09, 0x0E];
-
-/// Trait kinds and the flag that adds metadata.
-const TRAIT_CLASS: u8 = 4;
-const TRAIT_METADATA: u8 = 0x40;
-/// Instance flags: a protected namespace follows.
-const CLASS_PROTECTED_NS: u8 = 8;
-/// Method flags: optional parameters and parameter names follow.
-const METHOD_HAS_OPTIONAL: u8 = 0x08;
-const METHOD_HAS_PARAM_NAMES: u8 = 0x80;
-
-/// Opcodes of the code this module copies, and their operands.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Operand {
-    None,
-    /// A name of the constant pool.
-    Name,
-    /// A class index.
-    Class,
-    /// Another `u30` (an argument count).
-    Count,
-}
-
-fn operand(opcode: u8) -> Option<Operand> {
-    Some(match opcode {
-        // getlocal0, pushscope, popscope, returnvoid, returnvalue
-        0xD0 | 0x30 | 0x1D | 0x47 | 0x48 => Operand::None,
-        // findpropstrict, getlex, initproperty, findproperty, getproperty
-        0x5D | 0x60 | 0x68 | 0x5E | 0x66 => Operand::Name,
-        0x58 => Operand::Class,
-        // constructsuper
-        0x49 => Operand::Count,
-        _ => return None,
-    })
-}
-
-struct Reader<'a> {
-    bytes: &'a [u8],
-    at: usize,
-}
-
-impl Reader<'_> {
-    fn u8(&mut self) -> Option<u8> {
-        let byte = *self.bytes.get(self.at)?;
-        self.at += 1;
-        Some(byte)
-    }
-
-    fn u30(&mut self) -> Option<u32> {
-        let mut value = 0u32;
-        for shift in (0..35).step_by(7) {
-            let byte = self.u8()?;
-            value |= u32::from(byte & 0x7F) << shift;
-            if byte & 0x80 == 0 {
-                return Some(value);
-            }
-        }
-        None
-    }
-
-    fn skip(&mut self, count: usize) -> Option<()> {
-        self.at = self.at.checked_add(count).filter(|&end| end <= self.bytes.len())?;
-        Some(())
-    }
-
-    fn count(&mut self) -> Option<usize> {
-        usize::try_from(self.u30()?).ok()
-    }
-
-    /// A constant pool table's entry count (the count less the implied 0th).
-    fn pool_count(&mut self) -> Option<usize> {
-        Some(self.count()?.saturating_sub(1))
-    }
-}
-
-fn put_u30(out: &mut Vec<u8>, mut value: u32) {
+/// An ABC variable-length unsigned integer.
+pub fn put_u30(out: &mut Vec<u8>, mut value: u32) {
     loop {
         let byte = (value & 0x7F) as u8;
         value >>= 7;
@@ -102,594 +23,556 @@ fn put_u30(out: &mut Vec<u8>, mut value: u32) {
     }
 }
 
-fn index(value: usize) -> Option<u32> {
-    u32::try_from(value).ok()
+/// A method body's instructions.
+#[derive(Default)]
+pub struct Code(pub Vec<u8>);
+
+/// The instructions [`Code`] writes, by their AVM2 opcode.
+impl Code {
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    fn op(mut self, opcode: u8) -> Self {
+        self.0.push(opcode);
+        self
+    }
+
+    fn op_u30(mut self, opcode: u8, value: u32) -> Self {
+        self.0.push(opcode);
+        put_u30(&mut self.0, value);
+        self
+    }
+
+    fn op_u30_u30(mut self, opcode: u8, first: u32, second: u32) -> Self {
+        self.0.push(opcode);
+        put_u30(&mut self.0, first);
+        put_u30(&mut self.0, second);
+        self
+    }
+
+    #[must_use]
+    pub fn getlocal(self, index: u8) -> Self {
+        match index {
+            0..=3 => self.op(0xD0 + index),
+            _ => self.op_u30(0x62, u32::from(index)),
+        }
+    }
+    #[must_use]
+    pub fn setlocal(self, index: u8) -> Self {
+        match index {
+            0..=3 => self.op(0xD4 + index),
+            _ => self.op_u30(0x63, u32::from(index)),
+        }
+    }
+    #[must_use]
+    pub fn pushscope(self) -> Self {
+        self.op(0x30)
+    }
+    #[must_use]
+    pub fn popscope(self) -> Self {
+        self.op(0x1D)
+    }
+    #[must_use]
+    pub fn pushnull(self) -> Self {
+        self.op(0x20)
+    }
+    #[must_use]
+    pub fn pushtrue(self) -> Self {
+        self.op(0x26)
+    }
+    #[must_use]
+    pub fn pushfalse(self) -> Self {
+        self.op(0x27)
+    }
+    #[must_use]
+    pub fn pushbyte(mut self, value: u8) -> Self {
+        self.0.extend([0x24, value]);
+        self
+    }
+    /// `string` is a string pool index ([`Abc::string`]).
+    #[must_use]
+    pub fn pushstring(self, string: u32) -> Self {
+        self.op_u30(0x2C, string)
+    }
+    #[must_use]
+    pub fn not(self) -> Self {
+        self.op(0x96)
+    }
+    #[must_use]
+    pub fn bitand(self) -> Self {
+        self.op(0xA8)
+    }
+    #[must_use]
+    pub fn convert_b(self) -> Self {
+        self.op(0x76)
+    }
+    #[must_use]
+    pub fn strictequals(self) -> Self {
+        self.op(0xAC)
+    }
+    #[must_use]
+    pub fn returnvoid(self) -> Self {
+        self.op(0x47)
+    }
+    #[must_use]
+    pub fn constructsuper(self, arguments: u32) -> Self {
+        self.op_u30(0x49, arguments)
+    }
+    #[must_use]
+    pub fn construct(self, arguments: u32) -> Self {
+        self.op_u30(0x42, arguments)
+    }
+    /// The multinames are pool indices ([`Abc::qname`]) from here on.
+    #[must_use]
+    pub fn getlex(self, name: u32) -> Self {
+        self.op_u30(0x60, name)
+    }
+    #[must_use]
+    pub fn findpropstrict(self, name: u32) -> Self {
+        self.op_u30(0x5D, name)
+    }
+    #[must_use]
+    pub fn getproperty(self, name: u32) -> Self {
+        self.op_u30(0x66, name)
+    }
+    #[must_use]
+    pub fn setproperty(self, name: u32) -> Self {
+        self.op_u30(0x61, name)
+    }
+    #[must_use]
+    pub fn initproperty(self, name: u32) -> Self {
+        self.op_u30(0x68, name)
+    }
+    #[must_use]
+    pub fn callproperty(self, name: u32, arguments: u32) -> Self {
+        self.op_u30_u30(0x46, name, arguments)
+    }
+    #[must_use]
+    pub fn callpropvoid(self, name: u32, arguments: u32) -> Self {
+        self.op_u30_u30(0x4F, name, arguments)
+    }
+    #[must_use]
+    pub fn newclass(self, class: u32) -> Self {
+        self.op_u30(0x58, class)
+    }
 }
 
-/// A table read: its entries' ranges in the bytes.
-struct Table {
-    /// The count's own bytes.
-    count: Range<usize>,
-    entries: Vec<Range<usize>>,
+/// A method and its body.
+struct Method {
+    parameters: u32,
+    max_stack: u32,
+    locals: u32,
+    init_scope: u32,
+    code: Vec<u8>,
 }
 
-/// A name of the constant pool: its kind, and its name string and namespace
-/// (or namespace set) when it is a kind this module copies.
-#[derive(Clone, Copy)]
-struct Name {
-    kind: u8,
-    string: u32,
-    space: u32,
-}
-
-/// One instance (with its class's static half) as read.
-struct Instance {
+/// A class: its name, its base, its ancestry for the scope chain, its
+/// constructor, its instance slots and methods, by multiname and method.
+struct Class {
     name: u32,
-    super_name: u32,
-    flags: u8,
-    protected: Option<u32>,
-    interfaces: Vec<u32>,
-    init: u32,
-    traits_empty: bool,
+    base: u32,
+    ancestry: Vec<u32>,
+    constructor: u32,
+    class_init: u32,
+    slots: Vec<u32>,
+    methods: Vec<(u32, u32)>,
 }
 
-struct Body {
-    method: u32,
-    stack: [u32; 4],
-    code: Range<usize>,
-    plain: bool,
+/// A constructor or method for [`Abc::class`]: how many parameters it
+/// takes, the most values it stacks, how many locals it uses (`this`, the
+/// parameters and any more), and its code.
+pub struct Body {
+    pub parameters: u32,
+    pub max_stack: u32,
+    pub locals: u32,
+    pub code: Code,
 }
 
-struct Script {
-    init: u32,
-    /// Its one class trait: name, kind byte, slot and class index.
-    class: Option<(u32, u8, u32, u32)>,
+/// An ABC file being made.
+#[derive(Default)]
+pub struct Abc {
+    strings: Vec<Vec<u8>>,
+    namespaces: Vec<u32>,
+    multinames: Vec<(u32, u32)>,
+    methods: Vec<Method>,
+    classes: Vec<Class>,
 }
 
-struct File {
-    strings: Table,
-    string_text: Vec<Range<usize>>,
-    namespaces: Table,
-    spaces: Vec<(u8, u32)>,
-    multinames: Table,
-    names: Vec<Name>,
-    methods: Table,
-    metadata: Range<usize>,
-    class_count: Range<usize>,
-    instances: Vec<Range<usize>>,
-    instance: Vec<Instance>,
-    classes: Vec<Range<usize>>,
-    class_init: Vec<(u32, bool)>,
-    scripts: Table,
-    script: Vec<Script>,
-    bodies: Table,
-    body: Vec<Body>,
-    /// Where each part starts and ends, in order (the parts between them
-    /// are copied as they are).
-    ints_to_strings: Range<usize>,
-    nssets: Range<usize>,
-}
-
-fn traits(r: &mut Reader) -> Option<Vec<(u32, u8, u32, u32)>> {
-    let mut found = Vec::new();
-    for _ in 0..r.count()? {
-        let name = r.u30()?;
-        let kind = r.u8()?;
-        let (a, b) = match kind & 0x0F {
-            0 | 6 => {
-                let slot = r.u30()?;
-                let _type = r.u30()?;
-                let value = r.u30()?;
-                if value != 0 {
-                    r.u8()?;
-                }
-                (slot, 0)
-            }
-            TRAIT_CLASS | 1 | 2 | 3 | 5 => (r.u30()?, r.u30()?),
-            _ => return None,
-        };
-        if kind & TRAIT_METADATA != 0 {
-            for _ in 0..r.count()? {
-                r.u30()?;
-            }
+fn index_of<T: PartialEq>(entries: &mut Vec<T>, entry: T) -> u32 {
+    let at = match entries.iter().position(|known| *known == entry) {
+        Some(at) => at,
+        None => {
+            entries.push(entry);
+            entries.len() - 1
         }
-        found.push((name, kind, a, b));
-    }
-    Some(found)
-}
-
-fn read(bytes: &[u8]) -> Option<File> {
-    let mut r = Reader { bytes, at: 4 };
-    let pool_start = r.at;
-    for _ in 0..r.pool_count()? {
-        r.u30()?;
-    }
-    for _ in 0..r.pool_count()? {
-        r.u30()?;
-    }
-    let doubles = r.pool_count()?;
-    r.skip(doubles.checked_mul(8)?)?;
-    let ints_to_strings = pool_start..r.at;
-
-    let count_at = r.at;
-    let n = r.pool_count()?;
-    let count = count_at..r.at;
-    let mut entries = Vec::with_capacity(n);
-    let mut string_text = Vec::with_capacity(n);
-    for _ in 0..n {
-        let start = r.at;
-        let len = r.count()?;
-        let text = r.at;
-        r.skip(len)?;
-        entries.push(start..r.at);
-        string_text.push(text..r.at);
-    }
-    let strings = Table { count, entries };
-
-    let count_at = r.at;
-    let n = r.pool_count()?;
-    let count = count_at..r.at;
-    let mut entries = Vec::with_capacity(n);
-    let mut spaces = Vec::with_capacity(n);
-    for _ in 0..n {
-        let start = r.at;
-        let kind = r.u8()?;
-        let name = r.u30()?;
-        entries.push(start..r.at);
-        spaces.push((kind, name));
-    }
-    let namespaces = Table { count, entries };
-
-    let nssets_start = r.at;
-    for _ in 0..r.pool_count()? {
-        for _ in 0..r.count()? {
-            r.u30()?;
-        }
-    }
-    let nssets = nssets_start..r.at;
-
-    let count_at = r.at;
-    let n = r.pool_count()?;
-    let count = count_at..r.at;
-    let mut entries = Vec::with_capacity(n);
-    let mut names = Vec::with_capacity(n);
-    for _ in 0..n {
-        let start = r.at;
-        let kind = r.u8()?;
-        let name = match kind {
-            k if QNAME.contains(&k) => {
-                let space = r.u30()?;
-                Name { kind, string: r.u30()?, space }
-            }
-            k if MULTINAME.contains(&k) => {
-                let string = r.u30()?;
-                Name { kind, string, space: r.u30()? }
-            }
-            0x0F | 0x10 => Name { kind, string: r.u30()?, space: 0 },
-            0x11 | 0x12 => Name { kind, string: 0, space: 0 },
-            0x1B | 0x1C => Name { kind, string: 0, space: r.u30()? },
-            0x1D => {
-                r.u30()?;
-                for _ in 0..r.count()? {
-                    r.u30()?;
-                }
-                Name { kind, string: 0, space: 0 }
-            }
-            _ => return None,
-        };
-        entries.push(start..r.at);
-        names.push(name);
-    }
-    let multinames = Table { count, entries };
-
-    let count_at = r.at;
-    let n = r.count()?;
-    let count = count_at..r.at;
-    let mut entries = Vec::with_capacity(n);
-    for _ in 0..n {
-        let start = r.at;
-        let params = r.count()?;
-        r.u30()?;
-        for _ in 0..params {
-            r.u30()?;
-        }
-        r.u30()?;
-        let flags = r.u8()?;
-        if flags & METHOD_HAS_OPTIONAL != 0 {
-            for _ in 0..r.count()? {
-                r.u30()?;
-                r.u8()?;
-            }
-        }
-        if flags & METHOD_HAS_PARAM_NAMES != 0 {
-            for _ in 0..params {
-                r.u30()?;
-            }
-        }
-        entries.push(start..r.at);
-    }
-    let methods = Table { count, entries };
-
-    let metadata_start = r.at;
-    for _ in 0..r.count()? {
-        r.u30()?;
-        for _ in 0..r.count()? {
-            r.u30()?;
-            r.u30()?;
-        }
-    }
-    let metadata = metadata_start..r.at;
-
-    let count_at = r.at;
-    let n = r.count()?;
-    let class_count = count_at..r.at;
-    let mut instances = Vec::with_capacity(n);
-    let mut instance = Vec::with_capacity(n);
-    for _ in 0..n {
-        let start = r.at;
-        let name = r.u30()?;
-        let super_name = r.u30()?;
-        let flags = r.u8()?;
-        let protected = if flags & CLASS_PROTECTED_NS != 0 { Some(r.u30()?) } else { None };
-        let interfaces = (0..r.count()?).map(|_| r.u30()).collect::<Option<Vec<_>>>()?;
-        let init = r.u30()?;
-        let traits_empty = traits(&mut r)?.is_empty();
-        instances.push(start..r.at);
-        instance.push(Instance { name, super_name, flags, protected, interfaces, init, traits_empty });
-    }
-    let mut classes = Vec::with_capacity(n);
-    let mut class_init = Vec::with_capacity(n);
-    for _ in 0..n {
-        let start = r.at;
-        let init = r.u30()?;
-        let empty = traits(&mut r)?.is_empty();
-        classes.push(start..r.at);
-        class_init.push((init, empty));
-    }
-
-    let count_at = r.at;
-    let n = r.count()?;
-    let count = count_at..r.at;
-    let mut entries = Vec::with_capacity(n);
-    let mut script = Vec::with_capacity(n);
-    for _ in 0..n {
-        let start = r.at;
-        let init = r.u30()?;
-        let found = traits(&mut r)?;
-        let class = match found.as_slice() {
-            [(name, kind, slot, class)] if kind & 0x0F == TRAIT_CLASS && kind & TRAIT_METADATA == 0 => {
-                Some((*name, *kind, *slot, *class))
-            }
-            _ => None,
-        };
-        entries.push(start..r.at);
-        script.push(Script { init, class });
-    }
-    let scripts = Table { count, entries };
-
-    let count_at = r.at;
-    let n = r.count()?;
-    let count = count_at..r.at;
-    let mut entries = Vec::with_capacity(n);
-    let mut body = Vec::with_capacity(n);
-    for _ in 0..n {
-        let start = r.at;
-        let method = r.u30()?;
-        let stack = [r.u30()?, r.u30()?, r.u30()?, r.u30()?];
-        let len = r.count()?;
-        let code = r.at..r.at.checked_add(len)?;
-        r.skip(len)?;
-        let exceptions = r.count()?;
-        for _ in 0..exceptions {
-            for _ in 0..5 {
-                r.u30()?;
-            }
-        }
-        let empty = traits(&mut r)?.is_empty();
-        entries.push(start..r.at);
-        body.push(Body { method, stack, code, plain: exceptions == 0 && empty });
-    }
-    let bodies = Table { count, entries };
-    (r.at == bytes.len()).then_some(File {
-        strings,
-        string_text,
-        namespaces,
-        spaces,
-        multinames,
-        names,
-        methods,
-        metadata,
-        class_count,
-        instances,
-        instance,
-        classes,
-        class_init,
-        scripts,
-        script,
-        bodies,
-        body,
-        ints_to_strings,
-        nssets,
-    })
-}
-
-/// The code of `code` with each name operand in `names` and each class
-/// operand equal to `class.0` changed. `None` on an opcode this module does
-/// not know.
-fn copied_code(code: &[u8], names: &HashMap<u32, u32>, class: (u32, u32)) -> Option<Vec<u8>> {
-    let mut r = Reader { bytes: code, at: 0 };
-    let mut out = Vec::with_capacity(code.len() + 4);
-    while r.at < code.len() {
-        let opcode = r.u8()?;
-        out.push(opcode);
-        match operand(opcode)? {
-            Operand::None => {}
-            Operand::Name => {
-                let name = r.u30()?;
-                put_u30(&mut out, names.get(&name).copied().unwrap_or(name));
-            }
-            Operand::Class => {
-                let index = r.u30()?;
-                put_u30(&mut out, if index == class.0 { class.1 } else { index });
-            }
-            Operand::Count => {
-                let count = r.u30()?;
-                put_u30(&mut out, count);
-            }
-        }
-    }
-    Some(out)
-}
-
-/// The body of a `DoABC` tag with, for each of `names`, a class made like
-/// the class named `template` (the name without its package), under that
-/// name in the same package. `None` when the body cannot be read, there is
-/// no such class, or it is not one this module copies (see the module).
-#[must_use]
-pub fn with_copies(tag_body: &[u8], template: &str, names: &[String]) -> Option<Vec<u8>> {
-    // Flags, then a NUL-ended name, then the file.
-    let name_end = tag_body.get(4..)?.iter().position(|&b| b == 0)? + 5;
-    let head = tag_body.get(..name_end)?;
-    let bytes = tag_body.get(name_end..)?;
-    let file = read(bytes)?;
-    let text = |string: u32| -> Option<&[u8]> {
-        bytes.get(file.string_text.get(usize::try_from(string).ok()?.checked_sub(1)?)?.clone())
     };
-    let name_of = |name: u32| -> Option<Name> { file.names.get(usize::try_from(name).ok()?.checked_sub(1)?).copied() };
-    let class = file.instance.iter().position(|instance| {
-        name_of(instance.name).is_some_and(|n| QNAME.contains(&n.kind) && text(n.string) == Some(template.as_bytes()))
-    })?;
-    let instance = &file.instance[class];
-    let (class_init, class_empty) = file.class_init[class];
-    if !instance.traits_empty || !class_empty {
-        return None;
-    }
-    let script_at = file.script.iter().position(|s| s.class.is_some_and(|c| c.3 == index(class).unwrap_or(u32::MAX)))?;
-    let script = &file.script[script_at];
-    let (_, trait_kind, slot, _) = script.class?;
-    let body_of = |method: u32| file.body.iter().find(|b| b.method == method && b.plain);
-    let bodies = [body_of(instance.init)?, body_of(class_init)?, body_of(script.init)?];
-    let method_entry = |method: u32| file.methods.entries.get(usize::try_from(method).ok()?).cloned();
-    // The template's own names: those whose string is the class's name.
-    let template_string = name_of(instance.name)?.string;
-    let own_names: Vec<u32> = (1..=index(file.names.len())?)
-        .filter(|&n| name_of(n).is_some_and(|x| (QNAME.contains(&x.kind) || MULTINAME.contains(&x.kind)) && x.string == template_string))
-        .collect();
-    let protected_space = instance.protected.and_then(|ns| Some((ns, *file.spaces.get(usize::try_from(ns).ok()?.checked_sub(1)?)?)));
-    let protected_text = protected_space.and_then(|(_, (_, s))| text(s)).map(<[u8]>::to_vec);
+    // Pool entry 0 is implied.
+    at as u32 + 1
+}
 
-    let strings_now = index(file.strings.entries.len() + 1)?;
-    let spaces_now = index(file.namespaces.entries.len() + 1)?;
-    let names_now = index(file.names.len() + 1)?;
-    let methods_now = index(file.methods.entries.len())?;
-    let classes_now = index(file.instance.len())?;
-
-    let mut new_strings: Vec<Vec<u8>> = Vec::new();
-    let mut new_spaces: Vec<(u8, u32)> = Vec::new();
-    let mut new_names: Vec<Name> = Vec::new();
-    let mut new_methods: Vec<Range<usize>> = Vec::new();
-    let mut new_instances: Vec<Vec<u8>> = Vec::new();
-    let mut new_classes: Vec<Vec<u8>> = Vec::new();
-    let mut new_scripts: Vec<Vec<u8>> = Vec::new();
-    let mut new_bodies: Vec<Vec<u8>> = Vec::new();
-    for (k, name) in names.iter().enumerate() {
-        let string = strings_now + index(new_strings.len())?;
-        new_strings.push(name.as_bytes().to_vec());
-        // Each of the template's names, again with the new string.
-        let mut renamed = HashMap::new();
-        for &own in &own_names {
-            let mut copy = name_of(own)?;
-            copy.string = string;
-            renamed.insert(own, names_now + index(new_names.len())?);
-            new_names.push(copy);
-        }
-        let class_name = *renamed.get(&instance.name)?;
-        // The protected namespace, named after the class when the template's is.
-        let protected = match (protected_space, &protected_text) {
-            (Some((_, (kind, _))), Some(old)) if old.ends_with(template.as_bytes()) => {
-                let mut renamed_text = old[..old.len() - template.len()].to_vec();
-                renamed_text.extend(name.as_bytes());
-                let s = strings_now + index(new_strings.len())?;
-                new_strings.push(renamed_text);
-                new_spaces.push((kind, s));
-                Some(spaces_now + index(new_spaces.len() - 1)?)
-            }
-            (Some((ns, _)), _) => Some(ns),
-            (None, _) => None,
-        };
-        let methods = [0u32, 1, 2].map(|m| methods_now + index(k * 3).unwrap_or(0) + m);
-        for method in [instance.init, class_init, script.init] {
-            new_methods.push(method_entry(method)?);
-        }
-        let this_class = classes_now + index(k)?;
-
-        let mut entry = Vec::new();
-        put_u30(&mut entry, class_name);
-        put_u30(&mut entry, instance.super_name);
-        entry.push(instance.flags);
-        if let Some(ns) = protected {
-            put_u30(&mut entry, ns);
-        }
-        put_u30(&mut entry, index(instance.interfaces.len())?);
-        for &i in &instance.interfaces {
-            put_u30(&mut entry, i);
-        }
-        put_u30(&mut entry, methods[0]);
-        put_u30(&mut entry, 0);
-        new_instances.push(entry);
-
-        let mut entry = Vec::new();
-        put_u30(&mut entry, methods[1]);
-        put_u30(&mut entry, 0);
-        new_classes.push(entry);
-
-        let mut entry = Vec::new();
-        put_u30(&mut entry, methods[2]);
-        put_u30(&mut entry, 1);
-        put_u30(&mut entry, class_name);
-        entry.push(trait_kind);
-        put_u30(&mut entry, slot);
-        put_u30(&mut entry, this_class);
-        new_scripts.push(entry);
-
-        for (body, method) in bodies.iter().zip(methods) {
-            let code = copied_code(bytes.get(body.code.clone())?, &renamed, (index(class)?, this_class))?;
-            let mut entry = Vec::new();
-            put_u30(&mut entry, method);
-            for value in body.stack {
-                put_u30(&mut entry, value);
-            }
-            put_u30(&mut entry, index(code.len())?);
-            entry.extend(code);
-            put_u30(&mut entry, 0);
-            put_u30(&mut entry, 0);
-            new_bodies.push(entry);
-        }
+impl Abc {
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
     }
 
-    let mut out = head.to_vec();
-    out.extend(bytes.get(..4)?);
-    out.extend(bytes.get(file.ints_to_strings.clone())?);
-    let pool = |out: &mut Vec<u8>, table: &Table, added: usize| -> Option<()> {
-        let total = table.entries.len() + added;
-        put_u30(out, if total == 0 { 0 } else { index(total + 1)? });
-        out.extend(bytes.get(table.entries.first().map_or(table.count.end, |e| e.start)..table.entries.last().map_or(table.count.end, |e| e.end))?);
+    /// The string pool index of `text`.
+    pub fn string(&mut self, text: &[u8]) -> u32 {
+        index_of(&mut self.strings, text.to_vec())
+    }
+
+    /// The multiname index of `name` in the package namespace `package`
+    /// (`b""` for the public one).
+    pub fn qname(&mut self, package: &[u8], name: &[u8]) -> u32 {
+        let package = self.string(package);
+        let name = self.string(name);
+        let namespace = index_of(&mut self.namespaces, package);
+        index_of(&mut self.multinames, (namespace, name))
+    }
+
+    /// The multiname index of a full class name `package.Name`; `None`
+    /// when it has no package.
+    pub fn class_name(&mut self, full: &[u8]) -> Option<u32> {
+        let dot = full.iter().rposition(|&byte| byte == b'.')?;
+        Some(self.qname(full.get(..dot)?, full.get(dot + 1..)?))
+    }
+
+    fn method(&mut self, body: Body, init_scope: u32) -> u32 {
+        self.methods.push(Method {
+            parameters: body.parameters,
+            max_stack: body.max_stack,
+            locals: body.locals,
+            init_scope,
+            code: body.code.0,
+        });
+        self.methods.len() as u32 - 1
+    }
+
+    /// Defines the class `name` (a multiname) extending `ancestry`'s last
+    /// class, with `ancestry` its whole ancestry, outermost first (each a
+    /// multiname, as the script pushes them on the scope chain). `slots`
+    /// are untyped instance slots; `methods` are instance methods, by name.
+    /// The class initialiser does nothing.
+    pub fn class(
+        &mut self,
+        name: u32,
+        ancestry: &[u32],
+        constructor: Body,
+        slots: &[u32],
+        methods: Vec<(u32, Body)>,
+    ) -> Option<()> {
+        let base = *ancestry.last()?;
+        let depth = u32::try_from(ancestry.len()).ok()?;
+        let class_init = self.method(
+            Body {
+                parameters: 0,
+                max_stack: 1,
+                locals: 1,
+                code: Code::new().getlocal(0).pushscope().returnvoid(),
+            },
+            depth + 2,
+        );
+        let constructor = self.method(constructor, depth + 3);
+        let methods = methods
+            .into_iter()
+            .map(|(name, body)| (name, self.method(body, depth + 3)))
+            .collect();
+        self.classes.push(Class {
+            name,
+            base,
+            ancestry: ancestry.to_vec(),
+            constructor,
+            class_init,
+            slots: slots.to_vec(),
+            methods,
+        });
         Some(())
-    };
-    let list = |out: &mut Vec<u8>, entries: &[Range<usize>], count: &Range<usize>, added: usize| -> Option<()> {
-        put_u30(out, index(entries.len() + added)?);
-        out.extend(bytes.get(entries.first().map_or(count.end, |e| e.start)..entries.last().map_or(count.end, |e| e.end))?);
-        Some(())
-    };
-    pool(&mut out, &file.strings, new_strings.len())?;
-    for s in &new_strings {
-        put_u30(&mut out, index(s.len())?);
-        out.extend(s);
     }
-    pool(&mut out, &file.namespaces, new_spaces.len())?;
-    for &(kind, s) in &new_spaces {
-        out.push(kind);
-        put_u30(&mut out, s);
-    }
-    out.extend(bytes.get(file.nssets.clone())?);
-    pool(&mut out, &file.multinames, new_names.len())?;
-    for n in &new_names {
-        out.push(n.kind);
-        if QNAME.contains(&n.kind) {
-            put_u30(&mut out, n.space);
-            put_u30(&mut out, n.string);
-        } else {
-            put_u30(&mut out, n.string);
-            put_u30(&mut out, n.space);
+
+    /// The `DoABC` tag body (lazily initialised, unnamed): one script per
+    /// class, each defining its class in slot 1 of its global object.
+    #[must_use]
+    pub fn do_abc(mut self) -> Option<Vec<u8>> {
+        // The scripts are methods too: made before the pool is written.
+        let mut scripts = Vec::with_capacity(self.classes.len());
+        for index in 0..self.classes.len() {
+            let class = &self.classes[index];
+            let (name, base, ancestry) = (class.name, class.base, class.ancestry.clone());
+            let mut code = Code::new().getlocal(0).pushscope().findpropstrict(name);
+            for &ancestor in &ancestry {
+                code = code.getlex(ancestor).pushscope();
+            }
+            code = code.getlex(base).newclass(u32::try_from(index).ok()?);
+            for _ in &ancestry {
+                code = code.popscope();
+            }
+            code = code.initproperty(name).returnvoid();
+            let depth = u32::try_from(ancestry.len()).ok()?;
+            let script = self.method(
+                Body {
+                    parameters: 0,
+                    max_stack: 2,
+                    locals: 1,
+                    code,
+                },
+                1,
+            );
+            scripts.push((script, depth));
         }
+
+        let mut abc = Vec::new();
+        abc.extend(16u16.to_le_bytes());
+        abc.extend(46u16.to_le_bytes());
+        // No ints, uints or doubles.
+        abc.extend([0, 0, 0]);
+        put_u30(&mut abc, u32::try_from(self.strings.len() + 1).ok()?);
+        for text in &self.strings {
+            put_u30(&mut abc, u32::try_from(text.len()).ok()?);
+            abc.extend(text);
+        }
+        put_u30(&mut abc, u32::try_from(self.namespaces.len() + 1).ok()?);
+        for &name in &self.namespaces {
+            abc.push(0x16);
+            put_u30(&mut abc, name);
+        }
+        // No namespace sets.
+        abc.push(0);
+        put_u30(&mut abc, u32::try_from(self.multinames.len() + 1).ok()?);
+        for &(namespace, name) in &self.multinames {
+            abc.push(0x07);
+            put_u30(&mut abc, namespace);
+            put_u30(&mut abc, name);
+        }
+        put_u30(&mut abc, u32::try_from(self.methods.len()).ok()?);
+        for method in &self.methods {
+            // Untyped parameters and return, no name, no flags.
+            put_u30(&mut abc, method.parameters);
+            abc.push(0);
+            abc.extend(std::iter::repeat_n(0, method.parameters as usize));
+            abc.extend([0, 0]);
+        }
+        // No metadata.
+        abc.push(0);
+        put_u30(&mut abc, u32::try_from(self.classes.len()).ok()?);
+        for class in &self.classes {
+            put_u30(&mut abc, class.name);
+            put_u30(&mut abc, class.base);
+            // Sealed, no interfaces.
+            abc.push(0x01);
+            abc.push(0);
+            put_u30(&mut abc, class.constructor);
+            put_u30(&mut abc, u32::try_from(class.slots.len() + class.methods.len()).ok()?);
+            for &slot in &class.slots {
+                // A slot of no type and no value, numbered by the VM.
+                put_u30(&mut abc, slot);
+                abc.extend([0, 0, 0, 0]);
+            }
+            for &(name, method) in &class.methods {
+                put_u30(&mut abc, name);
+                abc.extend([1, 0]);
+                put_u30(&mut abc, method);
+            }
+        }
+        for class in &self.classes {
+            put_u30(&mut abc, class.class_init);
+            abc.push(0);
+        }
+        put_u30(&mut abc, u32::try_from(self.classes.len()).ok()?);
+        for (index, (class, &(script, _))) in self.classes.iter().zip(&scripts).enumerate() {
+            put_u30(&mut abc, script);
+            // One class trait, in slot 1.
+            abc.push(1);
+            put_u30(&mut abc, class.name);
+            abc.extend([4, 1]);
+            put_u30(&mut abc, u32::try_from(index).ok()?);
+        }
+        put_u30(&mut abc, u32::try_from(self.methods.len()).ok()?);
+        let scope_of_script = |method: usize| scripts.iter().find(|&&(script, _)| script as usize == method);
+        for (index, method) in self.methods.iter().enumerate() {
+            put_u30(&mut abc, u32::try_from(index).ok()?);
+            put_u30(&mut abc, method.max_stack);
+            put_u30(&mut abc, method.locals);
+            put_u30(&mut abc, method.init_scope);
+            // A script pushes the global object and each ancestor; any
+            // other method pushes one scope.
+            let max_scope = match scope_of_script(index) {
+                Some(&(_, depth)) => depth + 2,
+                None => method.init_scope + 1,
+            };
+            put_u30(&mut abc, max_scope);
+            put_u30(&mut abc, u32::try_from(method.code.len()).ok()?);
+            abc.extend(&method.code);
+            // No exceptions, no traits.
+            abc.extend([0, 0]);
+        }
+        let mut body = 1u32.to_le_bytes().to_vec();
+        body.push(0);
+        body.extend(abc);
+        Some(body)
     }
-    list(&mut out, &file.methods.entries, &file.methods.count, new_methods.len())?;
-    for m in &new_methods {
-        out.extend(bytes.get(m.clone())?);
+}
+
+/// The ancestry of a Flex `SpriteAsset`, outermost first: (package, name).
+pub const SPRITE_ASSET_ANCESTRY: [(&str, &str); 7] = [
+    ("", "Object"),
+    ("flash.events", "EventDispatcher"),
+    ("flash.display", "DisplayObject"),
+    ("flash.display", "InteractiveObject"),
+    ("flash.display", "DisplayObjectContainer"),
+    ("flash.display", "Sprite"),
+    ("mx.core", "SpriteAsset"),
+];
+
+impl Abc {
+    /// The multinames of `ancestry`'s classes.
+    pub fn ancestry(&mut self, ancestry: &[(&str, &str)]) -> Vec<u32> {
+        ancestry
+            .iter()
+            .map(|(package, name)| self.qname(package.as_bytes(), name.as_bytes()))
+            .collect()
     }
-    out.extend(bytes.get(file.metadata.clone())?);
-    put_u30(&mut out, index(file.instance.len() + names.len())?);
-    out.extend(bytes.get(file.instances.first().map_or(file.class_count.end, |e| e.start)..file.instances.last().map_or(file.class_count.end, |e| e.end))?);
-    for e in &new_instances {
-        out.extend(e);
+
+    /// Defines `full` (`package.Name`) as an empty sealed subclass of
+    /// `mx.core.SpriteAsset`, the way the title's icon movie defines its
+    /// own sprite classes: the same code, scope depths and stack sizes. The
+    /// superclass is looked up when the class is first used, so the movie
+    /// must define `mx.core.SpriteAsset` itself.
+    pub fn sprite_asset(&mut self, full: &[u8]) -> Option<u32> {
+        let ancestry = self.ancestry(&SPRITE_ASSET_ANCESTRY);
+        let name = self.class_name(full)?;
+        let constructor = Body {
+            parameters: 0,
+            max_stack: 1,
+            locals: 1,
+            code: Code::new().getlocal(0).pushscope().getlocal(0).constructsuper(0).returnvoid(),
+        };
+        self.class(name, &ancestry, constructor, &[], Vec::new())?;
+        Some(name)
     }
-    out.extend(bytes.get(file.classes.first().map_or(file.class_count.end, |e| e.start)..file.classes.last().map_or(file.class_count.end, |e| e.end))?);
-    for e in &new_classes {
-        out.extend(e);
-    }
-    list(&mut out, &file.scripts.entries, &file.scripts.count, new_scripts.len())?;
-    for e in &new_scripts {
-        out.extend(e);
-    }
-    list(&mut out, &file.bodies.entries, &file.bodies.count, new_bodies.len())?;
-    for e in &new_bodies {
-        out.extend(e);
-    }
-    let _ = script_at;
-    Some(out)
 }
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use super::{Abc, Body, Code, put_u30};
 
-    /// A tiny file: one class `pkg.Old` (a QName and a multiname of its own
-    /// name), its constructor, static constructor and script.
-    fn tiny() -> Vec<u8> {
-        let mut f = vec![0x10, 0, 0x2E, 0];
-        f.extend([0, 0, 0]); // ints, uints, doubles
-        // strings: "", "pkg", "Old", "Base"
-        f.push(4);
-        for s in ["pkg", "Old", "Base"] {
-            f.push(s.len() as u8);
-            f.extend(s.as_bytes());
+    #[test]
+    fn u30_takes_seven_bits_a_byte_low_first() {
+        let mut out = Vec::new();
+        for value in [0, 0x7F, 0x80, 0x3FFF, 0x4000] {
+            put_u30(&mut out, value);
         }
-        f.extend([2, 0x16, 1]); // one package namespace "pkg"
-        f.extend([2, 1, 1]); // one ns set {1}
-        // names: 1 QName(pkg, Old), 2 QName(pkg, Base), 3 Multiname(Old, set 1)
-        f.extend([4, 0x07, 1, 2, 0x07, 1, 3, 0x09, 2, 1]);
-        f.push(3); // methods
-        for _ in 0..3 {
-            f.extend([0, 0, 0, 0]);
-        }
-        f.push(0); // metadata
-        f.push(1); // classes
-        f.extend([1, 2, 1, 0, 0, 0]); // instance: Old : Base, sealed, no interfaces, init 0, no traits
-        f.extend([1, 0]); // class: init 1, no traits
-        f.extend([1, 2, 1, 1, 0x04, 0, 0]); // script: init 2, trait class Old slot 0 class 0
-        f.push(3); // bodies
-        f.extend([0, 1, 1, 9, 10, 6, 0xD0, 0x30, 0xD0, 0x49, 0, 0x47, 0, 0]);
-        f.extend([1, 1, 1, 9, 10, 3, 0xD0, 0x30, 0x47, 0, 0]);
-        f.extend([2, 2, 1, 1, 9, 11, 0xD0, 0x30, 0x5D, 3, 0x60, 2, 0x58, 0, 0x68, 1, 0x47, 0, 0]);
-        let mut body = vec![1, 0, 0, 0, b'x', 0];
-        body.extend(f);
-        body
+        assert_eq!(out, [0x00, 0x7F, 0x80, 0x01, 0xFF, 0x7F, 0x80, 0x80, 0x01]);
     }
 
     #[test]
-    fn a_class_is_copied_under_new_names() {
-        let old = tiny();
-        let new = with_copies(&old, "Old", &["New1".into(), "New2".into()]).expect("copied");
-        let file = read(&new[6..]).expect("readable");
-        assert_eq!(file.instance.len(), 3);
-        assert_eq!(file.script.len(), 3);
-        assert_eq!(file.body.len(), 9);
-        assert_eq!(file.methods.entries.len(), 9);
-        let text = |s: u32| &new[6..][file.string_text[s as usize - 1].clone()];
-        let names: Vec<&[u8]> = file.instance.iter().map(|i| text(file.names[i.name as usize - 1].string)).collect();
-        assert_eq!(names, [b"Old".as_slice(), b"New1", b"New2"]);
-        // The second copy's script makes class 2 and puts it under its name.
-        let script = &file.script[2];
-        let body = file.body.iter().find(|b| b.method == script.init).unwrap();
-        let code = &new[6..][body.code.clone()];
-        let class_name = script.class.unwrap().0;
-        assert_eq!(text(file.names[class_name as usize - 1].string), b"New2");
-        assert!(code.windows(2).any(|w| w == [0x58, 2]), "{code:02x?}");
-        assert!(code.ends_with(&[0x68, class_name as u8, 0x47]), "{code:02x?}");
-        // findpropstrict names the copy's own multiname.
-        let found = code[3];
-        assert_eq!(text(file.names[found as usize - 1].string), b"New2");
-        // The original is unchanged.
-        assert_eq!(with_copies(&old, "Missing", &["X".into()]), None);
+    fn a_sprite_asset_class_is_compiled_as_the_titles_own_are() {
+        let mut abc = Abc::new();
+        abc.sprite_asset(b"platform_keys.input_icons.Main_Button_33").unwrap();
+        let body = abc.do_abc().unwrap();
+        // Lazily initialised, unnamed, then version 46.16.
+        assert_eq!(&body[..9], &[1, 0, 0, 0, 0, 16, 0, 46, 0]);
+        let at = |code: &[u8]| body.windows(code.len()).position(|window| window == code);
+        // The class initialiser and constructor bodies, with their stack,
+        // locals and scope depths as the title's icon movie has them.
+        assert!(at(&[1, 1, 9, 10, 3, 0xD0, 0x30, 0x47]).is_some());
+        assert!(at(&[1, 1, 10, 11, 6, 0xD0, 0x30, 0xD0, 0x49, 0x00, 0x47]).is_some());
+        // The script: depth 1 to 9, the seven ancestors pushed and popped.
+        let script = at(&[2, 1, 1, 9]).unwrap();
+        let code = &body[script + 5..];
+        assert_eq!(code.iter().filter(|&&op| op == 0x30).count() >= 8, true);
+        assert!(at(&[0x1D; 7]).is_some());
+    }
+
+    #[test]
+    fn code_takes_the_short_form_of_a_local_and_u30_operands() {
+        let code = Code::new()
+            .getlocal(3)
+            .getlocal(4)
+            .setlocal(1)
+            .setlocal(200)
+            .pushbyte(0xFF)
+            .callproperty(0x80, 2);
+
+        assert_eq!(
+            code.0,
+            [
+                0xD3, 0x62, 0x04, 0xD5, 0x63, 0xC8, 0x01, 0x24, 0xFF, 0x46, 0x80, 0x01, 0x02
+            ]
+        );
+    }
+
+    #[test]
+    fn a_name_is_pooled_once_and_a_class_name_splits_at_its_last_dot() {
+        let mut abc = Abc::new();
+
+        let name = abc.qname(b"a.b", b"C");
+
+        assert_eq!(abc.string(b"a.b"), 1);
+        assert_eq!(abc.string(b"C"), 2);
+        assert_eq!(abc.class_name(b"a.b.C"), Some(name));
+        assert_eq!(abc.qname(b"a.b", b"D"), name + 1);
+        assert_eq!(abc.class_name(b"C"), None);
+        // No ancestry, no base to extend.
+        let body = || Body {
+            parameters: 0,
+            max_stack: 0,
+            locals: 1,
+            code: Code::new().returnvoid(),
+        };
+        assert_eq!(abc.class(name, &[], body(), &[], Vec::new()), None);
+        assert_eq!(
+            abc.class(name, &[name + 1], body(), &[], Vec::new()),
+            Some(())
+        );
+    }
+
+    #[test]
+    fn a_class_with_a_slot_and_a_method_is_written_whole() {
+        let mut abc = Abc::new();
+        let name = abc.qname(b"p", b"C");
+        let base = abc.qname(b"", b"Object");
+        let slot = abc.qname(b"", b"s");
+        let method = abc.qname(b"", b"m");
+        let body = |parameters, max_stack, locals| Body {
+            parameters,
+            max_stack,
+            locals,
+            code: Code::new().returnvoid(),
+        };
+        let methods = vec![(method, body(2, 1, 3))];
+        abc.class(name, &[base], body(1, 2, 2), &[slot], methods)
+            .unwrap();
+
+        let written = abc.do_abc().unwrap();
+
+        let expected: [&[u8]; 14] = [
+            // Lazily initialised, unnamed; version 46.16; no numbers.
+            &[1, 0, 0, 0, 0, 16, 0, 46, 0, 0, 0, 0],
+            // Strings 1 to 6, the public package's empty one third.
+            b"\x07\x01p\x01C\x00\x06Object\x01s\x01m",
+            // The package namespaces `p` and public, no namespace sets, then
+            // the QNames p.C, Object, s and m.
+            &[3, 0x16, 1, 0x16, 3, 0],
+            &[5, 7, 1, 2, 7, 2, 4, 7, 2, 5, 7, 2, 6],
+            // The class initialiser, the constructor of one parameter, the
+            // method of two, the script; no metadata.
+            &[4, 0, 0, 0, 0, 1, 0, 0, 0, 0, 2, 0, 0, 0, 0, 0],
+            &[0, 0, 0, 0, 0],
+            // The sealed class C of Object, built by method 1, with the slot
+            // s and the method m as method 2; its initialiser is method 0.
+            &[1, 1, 2, 0x01, 0, 1, 2, 3, 0, 0, 0, 0, 4, 1, 0, 2, 0, 0],
+            // The script, method 3, with class 0 as C in slot 1.
+            &[1, 3, 1, 1, 4, 1, 0],
+            // The bodies: stack, locals, the scope depths, the code.
+            &[4, 0, 1, 1, 3, 4, 3, 0xD0, 0x30, 0x47, 0, 0],
+            &[1, 2, 2, 4, 5, 1, 0x47, 0, 0],
+            &[2, 1, 3, 4, 5, 1, 0x47, 0, 0],
+            &[3, 2, 1, 1, 3, 15],
+            &[0xD0, 0x30, 0x5D, 1, 0x60, 2, 0x30, 0x60, 2],
+            &[0x58, 0, 0x1D, 0x68, 1, 0x47, 0, 0],
+        ];
+        assert_eq!(written, expected.concat());
     }
 }

@@ -4,8 +4,9 @@
   <img src="https://raw.githubusercontent.com/oliedevofc/WelcomeToVice/imagens/readme/01_por_do_sol.jpg" alt="Jason on the balcony of his house at sunset" width="100%">
 </p>
 
-Runs an Xbox Series title on Windows. The engine is the core of
-[LARP](https://github.com/larpcity/larp) with our changes, split into the
+Runs an Xbox Series title on Windows. The engine is
+[VODKA](https://github.com/skuza-oss/vodka), a fork of the core of
+[LARP](https://github.com/larpcity/larp), with our changes, split into the
 same DLLs the console has: the game starts from its own program, and each Xbox
 DLL it asks for does its own job on the PC. A launcher in the style of the Xbox
 home screen checks your PC, prepares everything and keeps a diary of how each
@@ -21,14 +22,16 @@ game session ran.
 > approve the unauthorized distribution of protected material. The project has
 > no link to the game's developer or publisher.
 
-**Version 1.0.4.** Download `WelcomeToVice-Instalador.exe` from
+**Version 1.0.5.** Download `WelcomeToVice-Instalador.exe` from
 [Releases](https://github.com/oliedevofc/WelcomeToVice/releases): it installs
 the launcher, and the launcher downloads the engine (`WelcomeToVice-Motor.zip`)
 and checks every file it gets. The engine's and the launcher's code is in this
 repository, under the tag of each version.
 
-1.0.4 brings newer fixes from LARP: faster texture decoding, steadier ray
-tracing and lighter shadow shaders.
+1.0.5 moves the engine to VODKA 0.7.6 (with our keyboard, menus and Graphics
+tabs on top), splits the game's Graphics settings into two tabs, simple and
+advanced, where the arrows change a value at once, adds a **Save settings**
+row, and redraws the F1 menu.
 
 ## How it works
 
@@ -40,8 +43,8 @@ flowchart LR
     D --> E["Screen"]
 ```
 
-- **The engine as DLLs.** `d3d12_xs.dll` is the engine (LARP's core with our
-  changes). The other ten (`xmem`, `chad`, `xg_xs`, `XboxBvhBuilder`, `XCRDAPI`,
+- **The engine as DLLs.** `d3d12_xs.dll` is the engine (VODKA, from LARP's
+  core, with our changes). The other ten (`xmem`, `chad`, `xg_xs`, `XboxBvhBuilder`, `XCRDAPI`,
   `amd_fidelityfx_loader_xbox`, `libHttpClient.GDK`, `xapu`, `AcpHal`,
   `Bink2Scarlett`) each carry their own functions. No host program of ours sits in
   between.
@@ -54,13 +57,12 @@ flowchart LR
 
 <table>
   <tr>
-    <td width="42%" valign="top"><img src="https://raw.githubusercontent.com/oliedevofc/WelcomeToVice/imagens/readme/24_logbook.jpg" alt="The logbook (F1)"></td>
     <td width="58%" valign="top">
-      <b>Logbook (F1, or LB + RB + Down on the controller)</b>
+      <b>F1 menu</b>: a panel at the right of the screen with four pages.
       <ul>
-        <li>This session so far: average FPS, the worst 1% and stutters per minute.</li>
-        <li><b>Mark this place</b>: stuttered somewhere? Mark it. The mark goes to the launcher's diary and to <b>Go to</b>.</li>
-        <li><b>Go to</b>: the map point, your marks, back to where you were, up 3 m (out of a hole) and the known places.</li>
+        <li><b>Game</b>: first-person view and its field of view, people and traffic in the city.</li>
+        <li><b>Controls</b> and <b>Keys</b>: mouse, aiming, driving, button prompts and each action's key.</li>
+        <li><b>Pill</b>: the size of the performance pill and its alerts.</li>
       </ul>
       <br>
       <img src="https://raw.githubusercontent.com/oliedevofc/WelcomeToVice/imagens/readme/25_pill.jpg" alt="The performance pill (F3)">
@@ -78,9 +80,15 @@ camera while you play and free in menus: pointing at a row picks it at once,
 and a click opens it, as in a PC game, without stepping through rows like a
 controller.
 
+**Graphics, in two tabs (new in 1.0.5).** The game's own Settings get
+**Graphics** (preset, upscaler and its quality, textures, sharpening, FPS limit,
+frame generation, Reflex and brightness) and **Advanced graphics** (shadows,
+reflections, light, detail, image effects, DLSS and HDR). Left and right change
+a value at once, and **Save settings** at the end keeps them.
+
 Also in the engine: DLSS in place of the game's upscaler (FSR on other cards),
-frame generation, the game's own Graphics tab, PlayStation controllers
-(DualShock 4 and DualSense) and achievements kept on your PC.
+frame generation, PlayStation controllers (DualShock 4 and DualSense) and
+achievements kept on your PC.
 
 ## The launcher
 
@@ -91,7 +99,7 @@ frame generation, the game's own Graphics tab, PlayStation controllers
 
 **Performance diary.** Every game session is saved on your PC. Home shows the
 last ones side by side: average FPS, the worst 1%, stutters per minute and the
-places you marked in the logbook. Under the last session, **What changed** lists
+places you marked. Under the last session, **What changed** lists
 what is different from the one before (engine, graphics driver, settings), so a
 better or worse session has a reason next to it.
 
@@ -139,13 +147,13 @@ flowchart LR
 1. In **Folders**, choose your copy of the game. The cache, the saves and your
    copy stay outside the project folder.
 2. In **To play**, see what is missing. Nothing is installed without your OK.
-3. On **Home**, click **Prepare all**. The launcher downloads LARP's replacement
-   shaders from LARP's own Release (they do not ship with WelcomeToVice) and
+3. On **Home**, click **Prepare all**. The launcher downloads VODKA's replacement
+   shaders from VODKA's own Release (they do not ship with WelcomeToVice) and
    prepares shaders and pipelines.
 4. Click **Play**. The first session is slow while the engine records the
    pipelines it meets; after you close the game, the launcher prepares them, so
    the next session stutters less.
-5. In the game, **F1** opens the logbook and **F3** shows the pill.
+5. In the game, **F1** opens the menu and **F3** shows the pill.
 
 If something fails, open an
 [issue](https://github.com/oliedevofc/WelcomeToVice/issues) with the text of the
@@ -161,6 +169,7 @@ WelcomeToVice is other people's work with ours on top.
 
 | Project | Role |
 |---|---|
+| [VODKA](https://github.com/skuza-oss/vodka) (skuza-oss and contributors, `GPL-3.0-or-later`) | The engine, a fork of LARP's core |
 | [LARP](https://github.com/larpcity/larp) (CNF and contributors, `GPL-3.0-or-later`) | The engine's core. The full list of the people behind it is in LARP's README, kept here as [docs/LARP-README.md](docs/LARP-README.md) |
 | VIctory (Marvisak and contributors, `GPL-3.0-or-later`; its repository is no longer on GitHub) | The project LARP comes from |
 | [Darner](https://github.com/tyr0nsur/Darner) (and contributors, `GPL-3.0-or-later`) | Parts inside LARP: DualSense, button prompts, `nv-profile`, HDR10 and the mouse camera |
@@ -175,9 +184,9 @@ build tools: `cargo build --locked --release -p wtv-dll` makes
 `target\release\d3d12_xs.dll`, and `dlls-xbox\compilar.cmd` the other ten
 DLLs. `WelcomeToVice.cmd` builds and opens the launcher (`launcher\`, a
 workspace of its own). `launcher\empacotar-motor.ps1` makes a version's
-package. LARP's replacement shaders are not in this repository: they are made
-from the game's programs, and the launcher downloads them from LARP's Release.
+package. The replacement shaders are not in this repository: they are made
+from the game's programs, and the launcher downloads them from VODKA's Release.
 
 ## License
 
-GPL-3.0-or-later, like LARP and VIctory. See [LICENSE](LICENSE).
+GPL-3.0-or-later, like VODKA, LARP and VIctory. See [LICENSE](LICENSE).

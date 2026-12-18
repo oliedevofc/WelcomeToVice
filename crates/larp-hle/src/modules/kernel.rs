@@ -8,7 +8,6 @@
 #![allow(clippy::not_unsafe_ptr_arg_deref)]
 
 use std::ffi::{CStr, c_void};
-use windows_sys::Win32::Globalization::{CP_ACP, WideCharToMultiByte};
 
 use crate::modules::files::host;
 use crate::{HleModule, HostPolicy, hle_export, registry, runtime};
@@ -65,50 +64,10 @@ pub extern "system" fn GetModuleFileNameA(module: *mut c_void, out: *mut u8, siz
     let Some(path) = title_path(module) else {
         return host::get_module_file_name_a(module, out, size);
     };
-    let path = wide_to_code_page(&path, CP_ACP);
     // SAFETY: the title passes a buffer of `size` bytes.
-    copy_truncated(&path, unsafe {
+    copy_truncated(path.as_bytes(), unsafe {
         std::slice::from_raw_parts_mut(out, size as usize)
     })
-}
-
-/// Converts a Windows path for an `A` API using its specified code page.
-fn wide_to_code_page(text: &str, code_page: u32) -> Vec<u8> {
-    let wide: Vec<u16> = text.encode_utf16().collect();
-    let Ok(wide_len) = i32::try_from(wide.len()) else {
-        return Vec::new();
-    };
-    // SAFETY: `wide` is valid UTF-16 and the null output requests the required size.
-    let len = unsafe {
-        WideCharToMultiByte(
-            code_page,
-            0,
-            wide.as_ptr(),
-            wide_len,
-            std::ptr::null_mut(),
-            0,
-            std::ptr::null(),
-            std::ptr::null_mut(),
-        )
-    };
-    if len <= 0 {
-        return Vec::new();
-    }
-    let mut bytes = vec![0; len as usize];
-    // SAFETY: `bytes` has the capacity returned by the sizing call above.
-    let written = unsafe {
-        WideCharToMultiByte(
-            code_page,
-            0,
-            wide.as_ptr(),
-            wide_len,
-            bytes.as_mut_ptr(),
-            len,
-            std::ptr::null(),
-            std::ptr::null_mut(),
-        )
-    };
-    if written == len { bytes } else { Vec::new() }
 }
 
 fn title_path(module: *mut c_void) -> Option<String> {
@@ -256,21 +215,29 @@ pub extern "system" fn DisableThreadLibraryCalls(module: *mut c_void) -> i32 {
     host::disable_thread_library_calls(module)
 }
 
+fn title_log_lines(text: &str) -> impl Iterator<Item = &str> {
+    text.trim_end().lines().flat_map(|line| line.split('\r'))
+}
+
+fn log_title_output(text: &str) {
+    // Keep one crash record, but give each line its own title prefix in the log.
+    host::note_title_output(text.trim());
+    for line in title_log_lines(text) {
+        tracing::info!(target: "title", "{line}");
+    }
+}
+
 /// Title debug output goes to our log (no debugger needs to be attached).
 pub extern "system" fn OutputDebugStringA(text: *const u8) {
     if !text.is_null() {
-        let text = narrow(text);
-        host::note_title_output(text.trim());
-        tracing::info!(target: "title", "{}", text.trim_end());
+        log_title_output(&narrow(text));
     }
 }
 
 /// See [`OutputDebugStringA`].
 pub extern "system" fn OutputDebugStringW(text: *const u16) {
     if !text.is_null() {
-        let text = wide(text);
-        host::note_title_output(text.trim());
-        tracing::info!(target: "title", "{}", text.trim_end());
+        log_title_output(&wide(text));
     }
 }
 
@@ -278,14 +245,35 @@ pub extern "system" fn OutputDebugStringW(text: *const u16) {
 /// the code and the caller, then exits on the host.
 pub extern "C" fn exit(code: i32) -> ! {
     tracing::info!(code, from = %host::callers(), "title: exits");
+    super::lifecycle::drain_saves();
     super::gameinput::shutdown();
+    larp_gpu::pipeline::save_pipeline_cache();
     host::exit(code)
+}
+
+/// Saves compiled pipelines if the Windows console's default handler exits.
+pub fn save_pipelines_on_console_close() {
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn SetConsoleCtrlHandler(handler: Option<extern "system" fn(u32) -> i32>, add: i32) -> i32;
+    }
+
+    extern "system" fn on_console_event(event: u32) -> i32 {
+        // CTRL_C_EVENT, CTRL_BREAK_EVENT, or CTRL_CLOSE_EVENT.
+        if event <= 2 {
+            super::xgamesave::flush_on_console_event();
+            larp_gpu::pipeline::save_pipeline_cache();
+        }
+        0
+    }
+
+    // SAFETY: the handler has the Win32 callback ABI and static lifetime.
+    unsafe { SetConsoleCtrlHandler(Some(on_console_event), 1) };
 }
 
 /// The CRT's `abort` (also reached from `terminate`): logged like [`exit`].
 pub extern "C" fn abort() -> ! {
     tracing::error!(from = %host::callers(), "title: aborts");
-    super::gameinput::shutdown();
     host::abort()
 }
 
@@ -293,7 +281,6 @@ pub extern "C" fn abort() -> ! {
 /// the host's `abort`.
 pub extern "C" fn terminate() -> ! {
     tracing::error!(from = %host::callers(), "title: calls terminate");
-    super::gameinput::shutdown();
     host::abort()
 }
 
@@ -303,12 +290,10 @@ pub extern "C" fn _invalid_parameter_noinfo_noreturn() -> ! {
     host::abort()
 }
 
-/// Logs where the host C runtime's `abort` was called from: an exit (code 3,
-/// or the fast-fail exception 0xC0000409 when the C runtime reports the
-/// fault, as the Windows C runtime does by default in release builds) that
-/// the title's own hooks above never see, from inside a host DLL the title
-/// passes through to (its C++ runtime terminating on an exception nothing
-/// catches, a library's own fatal check) or from ours.
+/// Logs where the host C runtime's `abort` was called from: an exit with
+/// code 3 that the title's own hooks above never see, from inside a host
+/// DLL the title passes through to (its C++ runtime terminating on an
+/// exception nothing catches, a library's own fatal check) or from ours.
 /// Under Proton the title vanished this way during its first load with
 /// nothing in any log. The handler returns, and the abort goes on.
 pub fn report_host_aborts() {
@@ -326,23 +311,17 @@ pub fn report_host_aborts() {
             .iter()
             .map(|&f| larp_loader::locate(f as usize))
             .collect();
-        larp_loader::log_crash(&host_abort_line(&std::thread::current(), &stack));
+        let thread = std::thread::current();
+        larp_loader::log_crash(&format!(
+            "host abort (the process exits with code 3) on thread {:?} ({}): {}",
+            thread.id(),
+            thread.name().unwrap_or("unnamed"),
+            stack.join(" < ")
+        ));
     }
     const SIGABRT: i32 = 22;
     // SAFETY: the C runtime's `signal` with a handler of the right type.
     unsafe { signal(SIGABRT, on_abort) };
-}
-
-/// The crash-log line for a host abort on `thread`, its stack innermost
-/// first.
-fn host_abort_line(thread: &std::thread::Thread, stack: &[String]) -> String {
-    format!(
-        "host abort (the process ends with exit code 3, or 0xC0000409 if the C runtime reports \
-         the fault) on thread {:?} ({}): {}",
-        thread.id(),
-        thread.name().unwrap_or("unnamed"),
-        stack.join(" < ")
-    )
 }
 
 /// The title's unhandled-exception filter. Ours stands in front of it and
@@ -371,7 +350,9 @@ extern "system" fn report_unhandled(info: *const c_void) -> i32 {
 pub extern "system" fn TerminateProcess(process: *mut c_void, code: u32) -> i32 {
     if process as isize == -1 {
         tracing::info!(code, from = %host::callers(), "title: terminates the process");
+        super::lifecycle::drain_saves();
         super::gameinput::shutdown();
+        larp_core::logging::shutdown();
     }
     host::terminate_process(process, code)
 }
@@ -504,6 +485,73 @@ pub extern "C" fn _register_thread_local_exe_atexit_callback(_callback: usize) {
 const ERROR_MOD_NOT_FOUND: u32 = 126;
 const ERROR_PROC_NOT_FOUND: u32 = 127;
 
+/// Validates a BCP-47 locale override from `LARP_GAME_LANGUAGE` (e.g. `"es-MX"`,
+/// `"zh-CN"`, `"fr-FR"`). Returns `None` for empty / `"auto"` / `"default"` / `"system"`.
+fn parse_game_language(raw: Option<&str>) -> Option<String> {
+    let tag = raw?.trim();
+    if tag.is_empty()
+        || tag.eq_ignore_ascii_case("auto")
+        || tag.eq_ignore_ascii_case("default")
+        || tag.eq_ignore_ascii_case("system")
+    {
+        return None;
+    }
+    if tag.len() <= 32
+        && tag
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+    {
+        Some(tag.replace('_', "-"))
+    } else {
+        tracing::warn!(value = tag, "LARP_GAME_LANGUAGE: invalid locale tag, ignoring");
+        None
+    }
+}
+
+/// Configured in-game language override from `LARP_GAME_LANGUAGE`, if any.
+pub(crate) fn game_language_override() -> Option<&'static str> {
+    static LANG: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
+    LANG.get_or_init(|| {
+        let parsed = parse_game_language(std::env::var("LARP_GAME_LANGUAGE").ok().as_deref());
+        if let Some(ref locale) = parsed {
+            tracing::info!(locale = %locale, "game language: overriding system locale (LARP_GAME_LANGUAGE)");
+        }
+        parsed
+    })
+    .as_deref()
+}
+
+/// Writes `locale` as NUL-terminated UTF-16 into `out[..cap]`, returning the
+/// number of UTF-16 code units written (including NUL) or `0` on insufficient buffer.
+fn write_locale_wide(locale: &str, out: *mut u16, cap: i32) -> i32 {
+    let wide: Vec<u16> = locale.encode_utf16().chain(Some(0)).collect();
+    if out.is_null() || cap <= 0 || (cap as usize) < wide.len() {
+        return 0;
+    }
+    // SAFETY: caller supplied `out` writable for `cap` UTF-16 code units.
+    unsafe {
+        std::ptr::copy_nonoverlapping(wide.as_ptr(), out, wide.len());
+    }
+    wide.len() as i32
+}
+
+/// `int GetUserDefaultLocaleName(LPWSTR lpLocaleName, int cchLocaleName)`:
+/// GTA VI calls this at startup (followed by `LocaleNameToLCID`) to choose its
+/// in-game text/subtitle language. Overrides with `LARP_GAME_LANGUAGE` when set.
+pub extern "system" fn GetUserDefaultLocaleName(out: *mut u16, cap: i32) -> i32 {
+    if let Some(locale) = game_language_override() {
+        let written = write_locale_wide(locale, out, cap);
+        if written == 0 {
+            host::set_last_error(ERROR_INSUFFICIENT_BUFFER);
+        }
+        return written;
+    }
+    host!(
+        "kernelbase.dll",
+        "GetUserDefaultLocaleName": extern "system" fn(*mut u16, i32) -> i32
+    )(out, cap)
+}
+
 pub(crate) fn module() -> HleModule {
     HleModule {
         name: "kernel",
@@ -511,6 +559,7 @@ pub(crate) fn module() -> HleModule {
             "kernel32.dll",
             "kernelbase.dll",
             "api-ms-win-core-libraryloader-*",
+            "api-ms-win-core-localization-*",
             "api-ms-win-core-processthreads-*",
             "api-ms-win-core-debug-*",
             "api-ms-win-core-errorhandling-*",
@@ -521,6 +570,7 @@ pub(crate) fn module() -> HleModule {
             hle_export!(GetModuleHandleA),
             hle_export!(GetModuleFileNameW),
             hle_export!(GetModuleFileNameA),
+            hle_export!(GetUserDefaultLocaleName),
             hle_export!(LoadLibraryExA),
             hle_export!(LoadLibraryExW),
             hle_export!(LoadLibraryA),
@@ -685,34 +735,37 @@ mod host {
 
 #[cfg(test)]
 mod tests {
-    use super::{host_abort_line, wide_to_code_page};
+    use super::{parse_game_language, title_log_lines, write_locale_wide};
 
     #[test]
-    fn module_filename_a_uses_the_requested_ansi_code_page() {
+    fn title_log_separates_loader_like_continuations() {
+        let text = "title output\r\nFailed to load library\n  details\rnext\r\n";
         assert_eq!(
-            wide_to_code_page("C:\\Larp\\café.exe", 1252),
-            b"C:\\Larp\\caf\xe9.exe"
+            title_log_lines(text).collect::<Vec<_>>(),
+            ["title output", "Failed to load library", "  details", "next"]
         );
     }
 
     #[test]
-    fn host_abort_line_names_both_ways_the_process_ends() {
-        let stack = ["larp.exe+0x10".to_owned(), "ucrtbase.dll+0x20".to_owned()];
-        let victim = std::thread::Builder::new().name("victim".to_owned());
-        let (line, id) = victim
-            .spawn(move || {
-                let thread = std::thread::current();
-                (host_abort_line(&thread, &stack), thread.id())
-            })
-            .unwrap()
-            .join()
-            .unwrap();
-        assert_eq!(
-            line,
-            format!(
-                "host abort (the process ends with exit code 3, or 0xC0000409 if the C runtime \
-                 reports the fault) on thread {id:?} (victim): larp.exe+0x10 < ucrtbase.dll+0x20"
-            )
-        );
+    fn game_language_override_accepts_bcp47_and_ignores_auto_or_invalid() {
+        assert_eq!(parse_game_language(None), None);
+        assert_eq!(parse_game_language(Some("")), None);
+        assert_eq!(parse_game_language(Some("auto")), None);
+        assert_eq!(parse_game_language(Some("Default")), None);
+        assert_eq!(parse_game_language(Some("system")), None);
+        assert_eq!(parse_game_language(Some("es-MX")).as_deref(), Some("es-MX"));
+        assert_eq!(parse_game_language(Some(" zh_CN ")).as_deref(), Some("zh-CN"));
+        assert_eq!(parse_game_language(Some("bad locale!")), None);
+    }
+
+    #[test]
+    fn locale_wide_writes_nul_terminated_utf16_and_checks_capacity() {
+        let mut buf = [0u16; 16];
+        let len = write_locale_wide("fr-FR", buf.as_mut_ptr(), buf.len() as i32);
+        assert_eq!(len, 6);
+        assert_eq!(String::from_utf16_lossy(&buf[..5]), "fr-FR");
+        assert_eq!(buf[5], 0);
+        assert_eq!(write_locale_wide("fr-FR", buf.as_mut_ptr(), 5), 0);
+        assert_eq!(write_locale_wide("fr-FR", std::ptr::null_mut(), 16), 0);
     }
 }

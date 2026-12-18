@@ -31,7 +31,7 @@ fn same(value: &str) -> String {
 }
 
 fn core_cache(value: &str) -> String {
-    std::path::Path::new(value).join("nucleo").display().to_string()
+    std::path::Path::new(value).join("nucleo-vodka").display().to_string()
 }
 
 /// Copies the launcher's keys to the core's. Call it first in `main`.
@@ -50,6 +50,6 @@ pub fn launcher_keys() {
 mod tests {
     #[test]
     fn the_cache_gets_a_folder_of_its_own() {
-        assert_eq!(super::core_cache(r"C:\x\cache"), r"C:\x\cache\nucleo");
+        assert_eq!(super::core_cache(r"C:\x\cache"), r"C:\x\cache\nucleo-vodka");
     }
 }

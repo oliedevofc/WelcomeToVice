@@ -3,7 +3,7 @@
 //! the caps of the keys the layout gives it now ([`keymap`]), while the
 //! keyboard is what was last used; the pad's pictures once a pad is
 //! ([`crate::keyboard::keys_shown`]). The caps are icons of ours added to
-//! the title's icon movie (`larp_game::prompts::key_icon`), so a key chosen
+//! the title's icon movie (`key_icon_vodka`), so a key chosen
 //! in Settings shows at once.
 //!
 //! The title reads a mark with one function (`+0x5B6C900`, `(reader, &text,
@@ -154,7 +154,7 @@ unsafe extern "system" fn tag_read(reader: usize, text: *const u8, result: *mut 
         // SAFETY: the title's function, with our text in its place.
         let read = unsafe { own(reader, read_as.as_ptr(), result) };
         if read != 0
-            && let Some(icon) = larp_game::prompts::key_icon(key)
+            && let Some(icon) = key_icon_vodka(key)
         {
             // SAFETY: the title's result, as it was given.
             unsafe { put(result, &[icon]) };
@@ -279,7 +279,7 @@ fn caps_for(name: &[u8], pad: &[u32]) -> Option<Vec<u32>> {
     if keys.is_empty() || keys.len() > MOST {
         return None;
     }
-    keys.into_iter().map(larp_game::prompts::key_icon).collect()
+    keys.into_iter().map(key_icon_vodka).collect()
 }
 
 /// The input of the layout's rows whose number (`joaat` of `INPUT_` and its
@@ -343,7 +343,7 @@ fn pad_keys(pad: &[u32], key: &dyn Fn(PadControl) -> Option<u8>) -> Option<Vec<u
     use PadControl as C;
     let mut keys = Vec::new();
     for &icon in pad {
-        for &control in larp_game::prompts::icon_controls(icon)? {
+        for &control in icon_controls_vodka(icon)? {
             if matches!(control, C::RightStickUp | C::RightStickDown | C::RightStickLeft | C::RightStickRight) {
                 return None;
             }
@@ -404,6 +404,7 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "VODKA's icon movie names no pad control per icon (key_icons::icon_controls_vodka)"]
     fn the_pads_icons_become_the_stand_in_keys_but_the_look_stays() {
         let key = |c: PadControl| Some(fallback_key(c)).filter(|&k| k != b'E');
         assert_eq!(pad_keys(&[37], &key), Some(vec![b'C']));
@@ -412,4 +413,14 @@ mod tests {
         assert_eq!(pad_keys(&[26], &key), None);
         assert_eq!(pad_keys(&[2], &key), None);
     }
+}
+
+/// VODKA's icon movie gets its own key caps (`larp_game::prompts`), none
+/// numbered per key: the menus keep the pad's icon for a key.
+pub(super) fn key_icon_vodka(_key: u8) -> Option<u32> {
+    None
+}
+
+fn icon_controls_vodka(_icon: u32) -> Option<&'static [larp_core::pad::PadControl]> {
+    None
 }

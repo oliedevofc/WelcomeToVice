@@ -46,7 +46,7 @@ pub(crate) use readwatch::watch_places;
 pub(crate) use control_file::retouch as control_file;
 
 use std::sync::OnceLock;
-use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering::Acquire, Ordering::Relaxed, Ordering::Release};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering::AcqRel, Ordering::Acquire, Ordering::Relaxed, Ordering::Release};
 use std::time::{Duration, Instant};
 
 use windows_sys::Win32::System::Diagnostics::Debug::ReadProcessMemory;
@@ -321,6 +321,23 @@ unsafe fn hand_on(queue: usize, event: *const Event, third: usize, fourth: usize
     .fetch_add(1, Relaxed);
     let own = QUEUE_HEARS.load(Relaxed);
     if own == 0 {
+        return 0;
+    }
+    if e.kind == 7
+        && matches!((e.id >> 8) as u8, ENTER | 0x25 | 0x27)
+        && keymap::capturing().is_none()
+        && let Some(line) = crate::game_menu::graphics_row_focused()
+    {
+        // Welcome to Vice (16/12): a row of ours on the Graphics tabs
+        // (Settings > Gráficos): Enter and Right its next choice, Left the one before.
+        use crate::game_menu::GraphicsPress;
+        let press = match (e.id >> 8) as u8 {
+            0x25 => GraphicsPress::Back,
+            0x27 => GraphicsPress::Next,
+            _ => GraphicsPress::Enter,
+        };
+        crate::game_menu::graphics_step(line, press);
+        HELD_BACK.fetch_add(1, Relaxed);
         return 0;
     }
     if mode() == Mode::On && e.kind != 3 {
@@ -631,7 +648,7 @@ pub(crate) fn mouse_stick(free: bool, at: (f32, f32)) {
         tracing::info!(
             lacking,
             free,
-            camera = crate::mousehook::camera_live(),
+            camera = false,
             "the keyboard played natively: the lock picks lack our action or have it again (the mouse's stick)"
         );
     }
@@ -653,7 +670,7 @@ pub(crate) fn mouse_stick(free: bool, at: (f32, f32)) {
         tracing::info!(
             held = held(&values),
             sides = ?values,
-            camera = crate::mousehook::camera_live(),
+            camera = false,
             lacking,
             "the keyboard played natively: the mouse's stick (the lock picks)"
         );
@@ -1706,6 +1723,55 @@ unsafe fn listen_to_codes(base: usize, action: usize, codes: &Codes) -> bool {
     true
 }
 
+/// Our own node keeps quiet while a node of the title's calls ours, so no
+/// key goes twice.
+static OWN_NODE_QUIET: AtomicBool = AtomicBool::new(false);
+
+/// What our own node calls: [`hear`], unless a node of the title's does.
+unsafe extern "system" fn hear_node(queue: usize, event: *const Event, third: usize, fourth: usize) -> u64 {
+    if OWN_NODE_QUIET.load(Relaxed) {
+        return 0;
+    }
+    // SAFETY: as the notice gave them.
+    unsafe { hear(queue, event, third, fourth) }
+}
+
+/// Walks the keyboard's list (32 nodes at most): each node of the title's
+/// tying it to its queue is told to call [`hear`] in place of the queue's
+/// own function (a compare-and-swap of its one word). Gives how many of the
+/// title's nodes call ours, and quiets our own node while there is one.
+fn take_title_nodes(base: usize, head_at: usize, ours: usize) -> usize {
+    let queue = base + QUEUE;
+    let theirs = base + QUEUE_HEAR;
+    let mine = hear as *const () as usize;
+    let mut count = 0;
+    let mut at = pointer(head_at).unwrap_or(0);
+    for _ in 0..32 {
+        if at == 0 || at % 8 != 0 {
+            break;
+        }
+        if at != ours && pointer(at) == Some(queue) {
+            let hear_at = at + 8;
+            match pointer(hear_at) {
+                Some(h) if h == mine => count += 1,
+                Some(h) if h == theirs && writable(hear_at) => {
+                    // SAFETY: an aligned word of a node of the title's, in
+                    // memory that can be written (checked just now).
+                    let word = unsafe { AtomicUsize::from_ptr(hear_at as *mut usize) };
+                    if word.compare_exchange(theirs, mine, AcqRel, Relaxed).is_ok() {
+                        count += 1;
+                    }
+                }
+                _ => {}
+            }
+        }
+        let Some(next) = pointer(at + 16) else { break };
+        at = next;
+    }
+    OWN_NODE_QUIET.store(count > 0, Relaxed);
+    count
+}
+
 fn read<const N: usize>(at: usize) -> Option<[u8; N]> {
     if at < 0x1_0000 || at >> 47 != 0 {
         return None;
@@ -1757,7 +1823,7 @@ fn run(base: usize, watch: bool) {
     let began = Instant::now();
     let keyboard = loop {
         std::thread::sleep(Duration::from_millis(500));
-        if crate::travel::title() != Some(base) {
+        if crate::player_at::title() != Some(base) {
             if began.elapsed() > Duration::from_secs(5) {
                 tracing::warn!("the keyboard played natively: not the executable it knows (1.0.2.1); nothing put");
                 return;
@@ -1777,15 +1843,21 @@ fn run(base: usize, watch: bool) {
     };
     let queue = base + QUEUE;
     let head_at = keyboard + LISTENERS;
+    // The VODKA base connects the keyboard from the start, and the title
+    // ties it to its queue itself, with a node of its own (it may make it
+    // again later). Ours then puts no node: the title's nodes are told to
+    // call ours ([`hear`]), which hands on as theirs would, the keys' map
+    // besides; with none of theirs, our node is put as before.
+    let head_now = pointer(head_at);
     let fits = pointer(queue) == Some(base + QUEUE_CLASS)
         && pointer(queue + DROPPED_TABLE).is_some_and(|t| t != 0)
-        && pointer(head_at) == Some(0)
+        && head_now.is_some()
         && head_at % 8 == 0
         && writable(head_at);
     if !fits {
         tracing::warn!(
             keyboard = format_args!("{keyboard:#x}"),
-            head = ?pointer(head_at),
+            head = ?head_now,
             "the keyboard played natively: the queue or the keyboard's list not as the executable was read; nothing put"
         );
         return;
@@ -1793,31 +1865,35 @@ fn run(base: usize, watch: bool) {
     QUEUE_HEARS.store(base + QUEUE_HEAR, Relaxed);
     BASE.store(base, Relaxed);
     ON.store(true, Relaxed);
-    // Written whole before the head is set to it; never freed: a notice
-    // that read the head before may still be walking it.
-    let node: &'static Node = Box::leak(Box::new(Node {
-        listener: queue,
-        hear: hear as *const () as usize,
-        next: AtomicUsize::new(0),
-    }));
-    let ours = node as *const Node as usize;
     // SAFETY: an aligned word of the title's keyboard, in memory that can be
     // written (checked just now), there as long as the title's devices are.
     let head = unsafe { AtomicUsize::from_ptr(head_at as *mut usize) };
-    if let Err(was) = head.compare_exchange(0, ours, Release, Relaxed) {
-        ON.store(false, Relaxed);
-        tracing::warn!(was = format_args!("{was:#x}"), "the keyboard played natively: the title put a listener first; nothing put");
-        return;
+    let mut ours = 0;
+    if head_now == Some(0) {
+        // Written whole before the head is set to it; never freed: a notice
+        // that read the head before may still be walking it.
+        let node: &'static Node = Box::leak(Box::new(Node {
+            listener: queue,
+            hear: hear_node as *const () as usize,
+            next: AtomicUsize::new(0),
+        }));
+        let at = node as *const Node as usize;
+        if head.compare_exchange(0, at, Release, Relaxed).is_ok() {
+            ours = at;
+        }
     }
+    let taken = take_title_nodes(base, head_at, ours);
     tracing::info!(
         mode = ?mode(),
         seconds = format_args!("{:.1}", began.elapsed().as_secs_f32()),
+        our_node = ours != 0,
+        title_nodes = taken,
         "the keyboard played natively: the title's keyboard heard by its own queue of input"
     );
+    let mut nodes_said = taken;
     let mut watcher = watch.then(|| Watch::new(base));
     let mut said = Instant::now();
     let mut looked = None;
-    let mut jump = jump_asked();
     loop {
         std::thread::sleep(Duration::from_millis(250));
         let still = pointer(base + DEVICES) == Some(keyboard)
@@ -1828,21 +1904,13 @@ fn run(base: usize, watch: bool) {
             tracing::info!("the keyboard played natively: the keyboard or the queue went (the title's exit?); stopped");
             return;
         }
-        if head.load(Acquire) != ours || node.next.load(Acquire) != 0 {
-            // The title tied its keyboard itself: ours hands nothing on, so
-            // no key goes twice. It stays in the list (a notice may walk it).
-            ON.store(false, Relaxed);
-            tracing::warn!("the keyboard played natively: another listener in the keyboard's list; ours stopped");
-            return;
+        // The title's nodes, made again or first now: told to call ours.
+        let taken = take_title_nodes(base, head_at, ours);
+        if taken != nodes_said {
+            nodes_said = taken;
+            tracing::info!(title_nodes = taken, "the keyboard played natively: the title's own nodes in the keyboard's list call ours");
         }
         look_for_inputs(base, &mut looked);
-        if let Some((at, to)) = jump
-            && began.elapsed() >= at
-        {
-            jump = None;
-            let said = crate::travel::jump(to);
-            tracing::info!(?to, %said, "the keyboard played natively: the player put where asked (VICTORY_KEYS_NATIVE_JUMP)");
-        }
         if let Some(w) = watcher.as_mut() {
             w.look();
         }
@@ -1863,27 +1931,6 @@ fn run(base: usize, watch: bool) {
             );
         }
     }
-}
-
-/// `VICTORY_KEYS_NATIVE_JUMP=<s>:<x>,<y>,<z>` (diagnostics, for runs nobody
-/// plays): the player put at that place that long after the start, by the
-/// menu's own jump, to try a vehicle's keys by one.
-fn jump_asked() -> Option<(Duration, [f32; 3])> {
-    let text = std::env::var("VICTORY_KEYS_NATIVE_JUMP").ok()?;
-    let asked = parse_jump(&text);
-    tracing::info!(text, ?asked, "the keyboard played natively: a jump asked for (VICTORY_KEYS_NATIVE_JUMP)");
-    asked
-}
-
-fn parse_jump(text: &str) -> Option<(Duration, [f32; 3])> {
-    let (at, to) = text.trim().split_once(':')?;
-    let at = Duration::try_from_secs_f32(at.trim().parse().ok()?).ok()?;
-    let mut place = [0f32; 3];
-    let mut parts = to.split(',');
-    for p in &mut place {
-        *p = parts.next()?.trim().parse().ok()?;
-    }
-    (parts.next().is_none() && place.iter().all(|v| v.is_finite())).then_some((at, place))
 }
 
 /// The codes the watch follows: the keys given and the left stick's axes.
@@ -2177,7 +2224,7 @@ impl Watch {
         if self.lines >= 40000 {
             return;
         }
-        if !self.dumped && crate::travel::here().is_some() {
+        if !self.dumped && crate::player_at::here().is_some() {
             self.dumped = dump_inputs(self.base);
         }
         for k in 0..GIVEN {
@@ -2226,7 +2273,7 @@ impl Watch {
                 read::<MAP_ENTRY>(at).map(|e| state_of(&e))
             })
             .collect();
-        let here = crate::travel::here();
+        let here = crate::player_at::here();
         let moved = match (here, self.place) {
             (Some(a), Some(b)) => (0..3).map(|i| (a[i] - b[i]).powi(2)).sum::<f32>().sqrt() > 0.05,
             (a, b) => a.is_some() != b.is_some(),
@@ -2519,14 +2566,6 @@ mod tests {
         parts.sort_by_key(|&(name, part)| (name, part == keymap::Part::Second));
         parts.dedup();
         assert_eq!(parts.len(), n);
-    }
-
-    #[test]
-    fn a_jump_is_read_as_written() {
-        assert_eq!(parse_jump(" 95:-2336.5,-5537.5,3 "), Some((Duration::from_secs(95), [-2336.5, -5537.5, 3.0])));
-        assert_eq!(parse_jump("95:1,2"), None);
-        assert_eq!(parse_jump("95:1,2,3,4"), None);
-        assert_eq!(parse_jump("x:1,2,3"), None);
     }
 
     #[test]

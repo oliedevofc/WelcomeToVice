@@ -14,6 +14,7 @@ mod gfx;
 mod gtavi;
 mod json;
 mod lang;
+mod mods;
 mod opcoes;
 mod pad;
 mod pc;
@@ -107,6 +108,10 @@ pub enum Act {
     Quit,
     /// A file or folder, as if double-clicked.
     Show(PathBuf),
+    /// A mod of the Mods tab (its place in the catalogue): installed, updated or removed.
+    Mod(u16),
+    /// PortWatch's catalogue asked again.
+    ModsLook,
 }
 
 /// What the launcher remembers (`launcher.ini`).
@@ -752,7 +757,7 @@ fn start(step: Step) {
     let ctx = app(|a| {
         a.refresh();
         // (What runs is followed on the main page too.)
-        if a.page != ui::HOME && step != Step::Play {
+        if a.page != ui::HOME && step != Step::Play && !matches!(step, Step::Mod(..)) {
             a.scroll[ui::LOG] = 0.0;
             ui::open(a, ui::LOG);
         }
@@ -787,7 +792,12 @@ fn act(what: Act) {
         Act::Page(n) => {
             end_edit(true);
             app(|a| ui::open(a, n));
+            if n == ui::MODS && app(|a| lock(&a.shared.mods).list.is_none()) == Some(true) {
+                look_mods();
+            }
         }
+        Act::ModsLook => look_mods(),
+        Act::Mod(at) => mod_chosen(at),
         Act::Info(_) => {}
         Act::Trophy(id) => begin_edit(Editing::Name(id)),
         Act::Filter(n) => drop(app(|a| {
@@ -885,6 +895,48 @@ fn act(what: Act) {
             a.refresh();
             a.redraw();
         })),
+    }
+}
+
+/// PortWatch's catalogue of mods, on a thread of its own.
+fn look_mods() {
+    if let Some((shared, state)) = app(|a| (a.shared.clone(), a.state_dir.clone())) {
+        std::thread::spawn(move || shared.look_mods(&state));
+    }
+}
+
+/// A mod chosen: installed if it is not (or is older), else removed once the player says so.
+fn mod_chosen(at: u16) {
+    let Some((m, have)) = app(|a| {
+        let c = lock(&a.shared.mods);
+        let m = c.list.as_ref()?.as_ref().ok()?.get(usize::from(at))?.clone();
+        let have = c.installed.get(&m.id).cloned();
+        if have.is_none() && c.blocked.contains(&m.id) {
+            return None;
+        }
+        Some((m, have))
+    })
+    .flatten() else {
+        return;
+    };
+    // (Asked out of the window's state: the question's own loop paints the window meanwhile.)
+    let Some(shared) = app(|a| a.shared.clone()) else { return };
+    match have {
+        Some(v) if v == m.version => {
+            let ask = format!("Remover o mod {} da pasta de mods do motor?", m.name);
+            if shared.ask(&ask) {
+                start(Step::Mod(at, false));
+            }
+        }
+        _ => {
+            let ask = format!(
+                "Instalar o mod {} ({}, de {})?\n\nÉ um código de terceiros, baixado do GitHub do autor. O launcher confere que o arquivo é o do autor, mas não o que ele faz.",
+                m.name, m.version, m.author
+            );
+            if shared.ask(&ask) {
+                start(Step::Mod(at, true));
+            }
+        }
     }
 }
 

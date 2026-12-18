@@ -399,6 +399,13 @@ pub(crate) fn virtual_key() -> Option<u8> {
     }
 }
 
+/// Welcome to Vice (17/12): the focus one row down and back up (up and back
+/// down from the last row), so the title makes the chosen row's texts again
+/// (`super::graphics_tabs`).
+pub(super) fn tap_away_and_back(last: bool) {
+    press(if last { &[VK_UP, VK_DOWN] } else { &[VK_DOWN, VK_UP] });
+}
+
 /// Puts keys to press after those waiting.
 fn press(keys: &[u8]) {
     if keys.is_empty() {
@@ -413,7 +420,7 @@ fn press(keys: &[u8]) {
 unsafe extern "system" fn frame(manager: usize) -> u64 {
     let base = BASE.load(Acquire);
     test_point();
-    if crate::keyboard::menu_shown() && !crate::mapmouse::is_map_active() {
+    if crate::keyboard::menu_shown() && !crate::mouselook::map_active() {
         // SAFETY: the title's manager, as its update hands it, on its thread.
         unsafe { play(base, manager) };
     } else {

@@ -34,7 +34,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Mutex, OnceLock};
 
 use super::{BASE, WORKING, open_settings, read_words};
-use crate::modules::gameinput::mouse;
+use crate::modules::gameinput::mnk;
 
 /// The slider's class and its method [8] (the item's state).
 const SLIDER_CLASS: usize = 0x61C_AD60;
@@ -80,7 +80,7 @@ pub(crate) fn wanted() -> bool {
     *WANTED.get_or_init(|| match std::env::var("VICTORY_GAME_MENU_MOUSE").ok().as_deref().map(str::trim) {
         Some("1") => true,
         Some("0") => false,
-        _ => mouse::controls_mode() != mouse::ControlsMode::Pad,
+        _ => mnk::enabled(),
     })
 }
 
@@ -256,7 +256,7 @@ pub(crate) unsafe fn from_block(block: *const u8) {
         factors = ?factors,
         "the title's mouse items (Settings > Controle): the mouse's look and aim"
     );
-    mouse::set_title_factors(factors);
+    let _ = factors; // VODKA: its own look (`crate::mouselook`) keeps its sensitivity.
 }
 
 #[cfg(test)]

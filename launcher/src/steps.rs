@@ -15,7 +15,7 @@ use windows_sys::Win32::System::JobObjects::*;
 use windows_sys::Win32::System::Threading::CREATE_NO_WINDOW;
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
-use crate::{gtavi, pc, settings, update};
+use crate::{gtavi, mods, pc, settings, update};
 
 /// NVIDIA's SDK, from NVIDIA's own release: the one version `streamline.rs` knows the structures of.
 const SDK_FROM: &str = "https://github.com/NVIDIA-RTX/Streamline/releases/download/v2.14.16/streamline-sdk-v2.14.16.zip";
@@ -153,6 +153,8 @@ pub struct Shared {
     /// not looked yet, or no NVIDIA driver, or no engine of the new base).
     pub heap: Mutex<Option<u32>>,
     pub window: AtomicIsize,
+    /// The Mods tab: PortWatch's catalogue and what is installed ([`mods`]).
+    pub mods: Mutex<mods::Catalog>,
 }
 
 /// What [`Shared::look_news`] found (none: not looked yet).
@@ -224,6 +226,32 @@ impl Shared {
         drop(n);
         self.news();
     }
+    /// PortWatch's catalogue of mods and what each release has (on a thread: it asks the internet).
+    pub fn look_mods(&self, state_dir: &Path) {
+        {
+            let mut m = lock(&self.mods);
+            if m.looking {
+                return;
+            }
+            m.looking = true;
+            m.seen = (0, 0);
+            m.installed = mods::installed(state_dir);
+            m.blocked = mods::blocked(state_dir);
+        }
+        self.news();
+        let list = mods::look(state_dir, &|done, all| {
+            lock(&self.mods).seen = (done, all);
+            if done % 8 == 0 || done == all {
+                self.news();
+            }
+        });
+        let mut m = lock(&self.mods);
+        (m.list, m.looking) = (Some(list), false);
+        m.installed = mods::installed(state_dir);
+        m.blocked = mods::blocked(state_dir);
+        drop(m);
+        self.news();
+    }
     /// A yes or no of the player's, from any thread.
     pub fn ask(&self, text: &str) -> bool {
         if pc::testing() {
@@ -283,6 +311,8 @@ pub const SHADERS_DIR: &str = "shader-replace";
 const SHADERS_MARK: &str = "shader-replace.origem";
 /// Where larp's releases are: the only place the engine's note may send the launcher for its shaders.
 const LARP_RELEASES: &str = "https://github.com/larpcity/larp/releases/download/";
+/// (1.0.5: the engine is VODKA's, a fork of larp, whose releases carry its shaders.)
+const VODKA_RELEASES: &str = "https://github.com/skuza-oss/vodka/releases/download/";
 
 /// larp's replacement shaders, as the engine's note (`motor\motor.txt`) names them. They are the title's own programs
 /// written again (larp's work, GPL-3.0), so the project does not hand them out: each player's launcher takes them
@@ -301,7 +331,7 @@ pub struct LarpShaders {
 
 impl LarpShaders {
     /// From the note's `shaders_url`, `shaders_tamanho`, `shaders_sha256`, `shaders_pasta` and `shaders_conjunto`;
-    /// none unless the address is a file of larp's releases and the rest is as it should be.
+    /// none unless the address is a file of larp's or VODKA's releases and the rest is as it should be.
     pub fn from_note(note: &BTreeMap<String, String>) -> Option<Self> {
         let get = |name: &str| note.get(name).map(|v| v.trim().to_owned());
         let url = get("shaders_url")?;
@@ -310,12 +340,16 @@ impl LarpShaders {
         let inside = get("shaders_pasta")?.trim_matches('/').to_owned();
         let set = get("shaders_conjunto")?.to_ascii_lowercase();
         let hex = |s: &str| s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit());
-        let file = url.strip_prefix(LARP_RELEASES)?;
+        let file = url.strip_prefix(LARP_RELEASES).or_else(|| url.strip_prefix(VODKA_RELEASES))?;
         let file_fine = file.split('/').count() == 2 && file.ends_with(".zip") && !file.contains("..") && !file.contains('?');
         let inside_fine = !inside.is_empty()
             && !inside.contains(['\\', ':', '*', '?'])
             && inside.split('/').all(|p| !p.is_empty() && p != "." && p != "..");
         (hex(&sha256) && hex(&set) && file_fine && inside_fine).then_some(Self { url, size, sha256, inside, set })
+    }
+    /// Whose releases they come from, for the player.
+    pub fn origin(&self) -> &'static str {
+        if self.url.starts_with(VODKA_RELEASES) { "VODKA" } else { "larp" }
     }
     /// The package's own name.
     fn file(&self) -> &str {
@@ -577,6 +611,8 @@ pub enum Step {
     Setup,
     /// The folder to the newest version; also brings back an engine gone missing.
     Update,
+    /// A mod of the Mods tab (its place in the catalogue): installed (or updated), or removed.
+    Mod(u16, bool),
 }
 
 impl Step {
@@ -587,7 +623,7 @@ impl Step {
             Step::Install(Part::Dlss) => "Instalar o DLSS",
             Step::Install(Part::Fsr) => "Instalar o FSR da AMD",
             Step::Install(Part::Mfg) => "Instalar o MFG Unlocker",
-            Step::Install(Part::Shaders) => "Baixar os shaders do larp",
+            Step::Install(Part::Shaders) => "Baixar os shaders de troca",
             Step::Install(Part::Heap) => "Memória de shaders da NVIDIA",
             Step::Install(Part::Steam) => "Adicionar à Steam",
             Step::Wipe(_) => "Apagar do cache",
@@ -595,6 +631,8 @@ impl Step {
             Step::Play => "Jogar",
             Step::Setup => "Instalar o WelcomeToVice",
             Step::Update => "Atualizar",
+            Step::Mod(_, true) => "Instalar um mod",
+            Step::Mod(_, false) => "Remover um mod",
         }
     }
 }
@@ -655,6 +693,8 @@ impl Worker {
             Step::Play => self.play(),
             Step::Setup => self.setup(),
             Step::Update => self.update(),
+            Step::Mod(at, true) => self.mod_install(at),
+            Step::Mod(at, false) => self.mod_remove(at),
         }
     }
 
@@ -716,7 +756,7 @@ impl Worker {
         } else if let Some(want) = self.ctx.larp_shaders() {
             self.say(
                 Kind::Plain,
-                format!("Shaders de troca do motor: faltam; Jogar e Preparar baixam do GitHub do larp ({}).", mb(want.size)),
+                format!("Shaders de troca do motor: faltam; Jogar e Preparar baixam do GitHub do {} ({}).", want.origin(), mb(want.size)),
             );
         } else {
             fine = self.bad("Faltam os shaders de troca do motor (motor\\shader-replace): sem eles o jogo não abre. Use Atualizar.");
@@ -861,8 +901,8 @@ impl Worker {
         }
         let motor = self.ctx.root.join(ENGINE_DIR);
         let zip = self.ctx.state_dir.join("baixando").join(want.file());
-        self.say(Kind::Plain, format!("Baixando os shaders de troca do motor ({}), do GitHub do próprio larp: {}", mb(want.size), want.url));
-        self.say(Kind::Dim, "São do larp (GPL-3.0) e feitos a partir de programas do jogo: por isso o WelcomeToVice não os distribui.");
+        self.say(Kind::Plain, format!("Baixando os shaders de troca do motor ({}), do GitHub do próprio {}: {}", mb(want.size), want.origin(), want.url));
+        self.say(Kind::Dim, format!("São do {} (GPL-3.0) e feitos a partir de programas do jogo: por isso o WelcomeToVice não os distribui.", want.origin()));
         if let Err(why) = self.fetch_checked(&want.url, &zip, want.size, &want.sha256) {
             return self.bad(format!("{why} Sem esses shaders o jogo não abre."));
         }
@@ -879,7 +919,7 @@ impl Worker {
         let Some((count, _)) = set.filter(|s| s.1 == want.set) else {
             let _ = std::fs::remove_dir_all(&out);
             let _ = std::fs::remove_file(&zip);
-            return self.bad("A pasta tirada do pacote do larp não é a esperada: foi apagada e nada mudou.");
+            return self.bad("A pasta tirada do pacote baixado não é a esperada: foi apagada e nada mudou.");
         };
         let dir = motor.join(SHADERS_DIR);
         let old = motor.join("shader-replace.antes");
@@ -1414,6 +1454,163 @@ impl Worker {
         Some(out)
     }
 
+    /// The mod at `at` of the catalogue shown, and the engine's folder of mods; none (said why) if the title runs.
+    fn mod_of(&self, at: u16) -> Option<(mods::Mod, PathBuf)> {
+        let m = lock(&self.shared.mods).list.as_ref().and_then(|l| l.as_ref().ok()).and_then(|l| l.get(usize::from(at)).cloned());
+        let Some(m) = m else {
+            self.bad("Esse mod não está mais na lista: procure de novo.");
+            return None;
+        };
+        if !pc::running(&RUNNING).is_empty() {
+            self.bad("Feche o jogo antes de instalar ou remover mods: ele lê a pasta de mods só ao abrir.");
+            return None;
+        }
+        let motor = self.ctx.root.join(ENGINE_DIR);
+        if !motor.is_dir() {
+            self.bad("O motor não está instalado: instale o WelcomeToVice primeiro.");
+            return None;
+        }
+        Some((m, motor.join(mods::DIR)))
+    }
+
+    /// The files of a mod's list taken out of the mods folder, and the folders left empty by it.
+    fn mod_take_out(&self, dir: &Path, files: &[String]) {
+        for rel in files {
+            let path = dir.join(rel);
+            if path.is_file() && std::fs::remove_file(&path).is_err() {
+                self.say(Kind::Warn, format!("Não consegui apagar {rel}."));
+            }
+            let mut up = path.parent();
+            while let Some(d) = up.filter(|d| d.starts_with(dir) && *d != dir) {
+                if std::fs::remove_dir(d).is_err() {
+                    break;
+                }
+                up = d.parent();
+            }
+        }
+    }
+
+    /// A mod into `motor\mods`: its release's files from GitHub, each checked by its SHA-256; an archive taken out
+    /// and the folder with its `.dll`/`.asi` put in as it is. Nothing of another mod or of the player's is written
+    /// over; an older version of the same mod is taken out first.
+    fn mod_install(&mut self, at: u16) -> bool {
+        let Some((m, dir)) = self.mod_of(at) else { return false };
+        let state = self.ctx.state_dir.clone();
+        let work = mods::state(&state).join("baixando").join(&m.id);
+        let _ = std::fs::remove_dir_all(&work);
+        if let Err(e) = std::fs::create_dir_all(&work) {
+            return self.bad(format!("Não consegui criar {}: {e}.", work.display()));
+        }
+        self.say(Kind::Dim, format!("{} {} ({}), de {}", m.name, m.version, m.author, m.page()));
+        // (from, where in the mods folder)
+        let mut put: Vec<(PathBuf, String)> = Vec::new();
+        for file in &m.files {
+            let to = work.join(&file.name);
+            let asset = update::Asset { url: file.url.clone(), size: 0, sha256: file.sha256.clone() };
+            if !self.fetch(&asset, &to) {
+                return self.bad(format!("Não consegui baixar {}.", file.name));
+            }
+            if file.sha256.is_empty() {
+                self.say(Kind::Warn, format!("O GitHub não deu o SHA-256 de {}: não deu para conferir o arquivo.", file.name));
+            } else {
+                match pc::sha256(&to) {
+                    Ok(sum) if sum.eq_ignore_ascii_case(&file.sha256) => self.say(Kind::Good, format!("{}: o arquivo é o do autor (SHA-256 conferido).", file.name)),
+                    _ => {
+                        let _ = std::fs::remove_dir_all(&work);
+                        return self.bad(format!("{} veio diferente do que o GitHub diz: nada foi instalado.", file.name));
+                    }
+                }
+            }
+            if file.loose() {
+                put.push((to, file.name.clone()));
+                continue;
+            }
+            let out = work.join("conteudo");
+            let _ = std::fs::create_dir_all(&out);
+            let (from, into) = (to.display().to_string(), out.display().to_string());
+            if !self.run(&pc::system("tar.exe"), &["-xf", &from, "-C", &into], &BTreeMap::new()) {
+                return self.bad(format!("Não consegui abrir {}.", file.name));
+            }
+            let paths: Vec<String> = update::list_files(&out).into_iter().map(|p| p.replace('\\', "/")).collect();
+            let Some(chosen) = mods::from_archive(&paths) else {
+                return self.bad(format!("{} não tem .dll nem .asi para a pasta de mods: este mod não se instala assim.", file.name));
+            };
+            put.extend(chosen.into_iter().map(|(inside, rel)| (out.join(inside.replace('/', "\\")), rel.replace('/', "\\"))));
+        }
+        if put.is_empty() {
+            let _ = std::fs::remove_dir_all(&work);
+            return self.bad("A release não tem nada para a pasta de mods.");
+        }
+        // Windows' antivirus takes a file it judges a threat as it is written: what it took is gone.
+        if let Some((_, rel)) = put.iter().find(|(from, _)| std::fs::File::open(from).is_err()) {
+            let _ = std::fs::remove_dir_all(&work);
+            return self.antivirus(&m, rel);
+        }
+        let old = mods::read_manifest(&state, &m.id).map(|(_, f)| f).unwrap_or_default();
+        for (_, rel) in &put {
+            if let Some(other) = mods::owner_of(&state, rel, &m.id) {
+                return self.bad(format!("{rel} já é do mod {other}: remova-o antes."));
+            }
+            if dir.join(rel).exists() && !old.iter().any(|f| f.eq_ignore_ascii_case(rel)) {
+                return self.bad(format!("Já existe {rel} na pasta de mods (posto à mão?): tire-o antes."));
+            }
+        }
+        if !old.is_empty() {
+            self.say(Kind::Dim, "Tirando a versão anterior.");
+            self.mod_take_out(&dir, &old);
+        }
+        let mut done: Vec<String> = Vec::new();
+        for (from, rel) in &put {
+            let to = dir.join(rel);
+            let made = to.parent().map_or(Ok(()), std::fs::create_dir_all).and_then(|()| std::fs::copy(from, &to).map(|_| ()));
+            if let Err(e) = made {
+                self.mod_take_out(&dir, &done);
+                return self.bad(format!("Não consegui pôr {rel}: {e}. Nada ficou instalado."));
+            }
+            done.push(rel.clone());
+        }
+        // (The antivirus looks at a file once it is closed: a moment for it, then each one read again.)
+        std::thread::sleep(std::time::Duration::from_millis(2500));
+        if let Some(rel) = done.iter().find(|rel| std::fs::File::open(dir.join(rel)).is_err()).cloned() {
+            self.mod_take_out(&dir, &done);
+            let _ = std::fs::remove_dir_all(&work);
+            return self.antivirus(&m, &rel);
+        }
+        if let Err(e) = mods::write_manifest(&state, &m.id, &m.version, &done) {
+            self.mod_take_out(&dir, &done);
+            return self.bad(format!("Não consegui anotar o que foi posto: {e}. Nada ficou instalado."));
+        }
+        let _ = std::fs::remove_dir_all(&work);
+        lock(&self.shared.mods).installed = mods::installed(&state);
+        self.say(Kind::Good, format!("{} instalado ({} arquivos em {}). Ele carrega na próxima vez que o jogo abrir.", m.name, done.len(), dir.display()));
+        true
+    }
+
+    /// A mod Windows' antivirus took a file of: noted, so the tab shows it blocked, and nothing left in place.
+    fn antivirus(&mut self, m: &mods::Mod, rel: &str) -> bool {
+        let state = self.ctx.state_dir.clone();
+        mods::block(&state, &m.id);
+        lock(&self.shared.mods).blocked = mods::blocked(&state);
+        self.bad(format!(
+            "O antivírus do Windows apagou {rel} do mod {}: ele julgou o arquivo uma ameaça. Nada foi instalado, e o launcher não vai instalar este mod de novo. Não restaure o arquivo da quarentena.",
+            m.name
+        ))
+    }
+
+    /// A mod taken out of the mods folder: exactly what its list says.
+    fn mod_remove(&mut self, at: u16) -> bool {
+        let Some((m, dir)) = self.mod_of(at) else { return false };
+        let state = self.ctx.state_dir.clone();
+        let Some((_, files)) = mods::read_manifest(&state, &m.id) else {
+            return self.bad(format!("{} não está instalado.", m.name));
+        };
+        self.mod_take_out(&dir, &files);
+        mods::forget(&state, &m.id);
+        lock(&self.shared.mods).installed = mods::installed(&state);
+        self.say(Kind::Good, format!("{} removido.", m.name));
+        true
+    }
+
     /// A version's file into `to`: from GitHub, by Windows' own curl, or from the test's folder.
     fn fetch(&self, asset: &update::Asset, to: &Path) -> bool {
         if let Some(from) = update::test_file(&asset.url) {
@@ -1745,6 +1942,11 @@ mod tests {
         assert_eq!(want.inside, "Larp/bin/shader-replace");
         assert_eq!(want.sha256, "ff6b23208ea651117d78908fa6c2b6804b7bf2022fe4de68cdccba21e6179aca");
         assert_eq!(want.file(), "larp-v1.2.3-windows-UPDATE.zip");
+        assert_eq!(want.origin(), "larp");
+        // (1.0.5: VODKA's releases carry the engine's shaders too.)
+        let vodka = LarpShaders::from_note(&larp_note("https://github.com/skuza-oss/vodka/releases/download/v0.7.6/vodka-win64.zip", "shader-replace")).unwrap();
+        assert_eq!((vodka.origin(), vodka.file(), vodka.inside.as_str()), ("VODKA", "vodka-win64.zip", "shader-replace"));
+        assert!(LarpShaders::from_note(&larp_note("https://github.com/someone/vodka/releases/download/v0.7.6/vodka-win64.zip", "shader-replace")).is_none());
         for url in [
             "https://github.com/other/larp/releases/download/v1.2.3/x.zip",
             "http://github.com/larpcity/larp/releases/download/v1.2.3/x.zip",

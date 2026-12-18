@@ -13,34 +13,31 @@
 
 #![allow(dead_code)]
 
-#[path = "../../larp/src/advisor.rs"]
-mod advisor;
-#[path = "../../larp/src/agility.rs"]
 mod agility;
 mod comando;
 #[path = "../../larp/src/copyback.rs"]
 mod copyback;
+#[path = "../../larp/src/first_person_fov.rs"]
+mod first_person_fov;
 #[path = "../../larp/src/heap_events.rs"]
 mod heap_events;
 #[path = "../../larp/src/hooks.rs"]
 mod hooks;
-#[path = "../../larp/src/host_name.rs"]
-mod host_name;
-#[path = "../../larp/src/hud_virtual.rs"]
-mod hud_virtual;
 #[path = "../../larp/src/mips.rs"]
 mod mips;
 #[path = "../../larp/src/mods.rs"]
 mod mods;
 mod nativo;
-#[path = "../../larp/src/nvprofile.rs"]
-mod nvprofile;
 #[path = "../../larp/src/pieces.rs"]
 mod pieces;
+#[path = "../../larp/src/rain.rs"]
+mod rain;
 #[path = "../../larp/src/run.rs"]
 mod run;
 #[path = "../../larp/src/subrender.rs"]
 mod subrender;
+#[path = "../../larp/src/weather.rs"]
+mod weather;
 #[path = "../../larp/src/welcome.rs"]
 mod welcome;
 

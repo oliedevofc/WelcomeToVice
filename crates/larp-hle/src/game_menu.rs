@@ -64,6 +64,8 @@ pub(crate) mod menu_mouse;
 mod keys_tab;
 pub(crate) use keys_tab::{focused_option as option_focused, focused_row as keys_row_focused, layout_changed as keys_layout_changed, options_changed};
 mod mouse_items;
+mod graphics_tabs;
+pub(crate) use graphics_tabs::{Press as GraphicsPress, focused as graphics_row_focused, step as graphics_step};
 pub(crate) use mouse_items::{from_block as mouse_from_block, wanted as mouse_items_wanted};
 
 /// The call of the builder of the tabs, in opening Settings.
@@ -187,7 +189,7 @@ const PRESET_MORE: [(&str, [f64; 4]); 19] = [
     ("decal_quality", [0.0, 1.0, 2.0, 3.0]),
     ("pom_quality", [0.0, 1.0, 2.0, 3.0]),
     ("grass_lod", [0.5, 0.75, 1.0, 1.5]),
-    ("object_detail_distance", [0.75, 1.0, 1.0, 1.5]),
+    ("lod_scale", [0.75, 1.0, 1.0, 1.5]),
     ("ssro_sample_count", [1.0, 2.0, 2.0, 4.0]),
     ("water_reflection_res_x", [256.0, 512.0, 1024.0, 2048.0]),
     ("water_reflection_res_y", [128.0, 256.0, 512.0, 1024.0]),
@@ -484,6 +486,14 @@ static MADE: Mutex<Option<HashMap<String, usize>>> = Mutex::new(None);
 static OPENED: AtomicBool = AtomicBool::new(false);
 /// The keyboard tab is in place (`keys_tab`).
 static KEYS_TAB: AtomicBool = AtomicBool::new(false);
+/// Welcome to Vice (16/12): the two Graphics tabs in our sections
+/// (`graphics_tabs`; `WTV_GRAPHICS_TABS=0` leaves the one tab as before).
+static GRAPHICS_TABS: AtomicBool = AtomicBool::new(false);
+
+/// Whether the two Graphics tabs are in place.
+fn graphics_tabs_on() -> bool {
+    GRAPHICS_TABS.load(Ordering::Acquire)
+}
 /// The layer does the values of [`SETTINGS`] (all calls in place).
 static VALUES: AtomicBool = AtomicBool::new(false);
 /// `VICTORY_GAME_MENU_DUMP`.
@@ -638,9 +648,12 @@ unsafe fn install(base: usize, texts: bool) -> (bool, bool, bool) {
     if tab && !known {
         tracing::warn!("the title's Settings menu: the calls that tell of a new value are not those we know (the layer does none)");
     }
-    if tab && text && keys_tab::wanted() {
+    let graphics = values && std::env::var("WTV_GRAPHICS_TABS").ok().as_deref().map(str::trim) != Some("0");
+    if tab && text && (keys_tab::wanted() || graphics) {
         // SAFETY: as above.
-        KEYS_TAB.store(unsafe { keys_tab::install(base, &mut room) }, Ordering::Release);
+        let walked = unsafe { keys_tab::install(base, &mut room, keys_tab::wanted()) };
+        KEYS_TAB.store(walked && keys_tab::wanted(), Ordering::Release);
+        GRAPHICS_TABS.store(walked && graphics, Ordering::Release);
     }
     if crate::keyboard::mode() == crate::keyboard::Mode::On {
         // SAFETY: as above.
@@ -814,6 +827,10 @@ unsafe extern "system" fn tabs(menu: *mut u8) {
         std::mem::transmute::<usize, Tabs>(base + TABS)(menu);
         let id = GRAPHICS;
         std::mem::transmute::<usize, Add>(base + ADD_TAB)(menu, &id, GRAPHICS_NAME, GRAPHICS_TITLE, DEFAULT_PAGE);
+        if graphics_tabs_on() {
+            let (id, name, title) = graphics_tabs::ADVANCED_TAB;
+            std::mem::transmute::<usize, Add>(base + ADD_TAB)(menu, &id, name, title, DEFAULT_PAGE);
+        }
         if KEYS_TAB.load(Ordering::Acquire) {
             for (id, name, title) in keys_tab::TABS {
                 std::mem::transmute::<usize, Add>(base + ADD_TAB)(menu, &id, name, title, DEFAULT_PAGE);
@@ -829,6 +846,11 @@ unsafe extern "system" fn search(count: u64, resources: u64, hash: u64) -> u64 {
     let wanted = hash as u32;
     let base = BASE.load(Ordering::Acquire);
     if let Some(records) = RECORDS.get() {
+        if graphics_tabs_on()
+            && let Some(text) = graphics_tabs::text(wanted)
+        {
+            return text_record(base, text) as u64;
+        }
         if KEYS_TAB.load(Ordering::Relaxed)
             && let Some(text) = keys_tab::text(wanted)
         {
@@ -1089,7 +1111,9 @@ fn reorder(base: usize, words: [usize; 3]) -> Option<Option<[usize; 3]>> {
         return None;
     }
     let record = read_words::<usize>(words[0].checked_add(8)?, 1)?.first()?.checked_sub(base)?;
-    let (group, i) = GROUPS.iter().find_map(|g| g.slots.iter().position(|&s| s == record).map(|i| (g, i)))?;
+    let (g, i) = GROUPS.iter().enumerate().find_map(|(k, g)| g.slots.iter().position(|&s| s == record).map(|i| (k, i)))?;
+    // (Welcome to Vice: each of the two Graphics tabs builds its own members.)
+    let shown = graphics_tabs::shown_in(g).unwrap_or(GROUPS[g].shown);
     let menu = open_settings().menu;
     // (Only in Settings: the value is in the menu's copy.)
     offset_of(menu, words[2], 1)?;
@@ -1102,7 +1126,7 @@ fn reorder(base: usize, words: [usize; 3]) -> Option<Option<[usize; 3]>> {
         })
         .as_ref()?;
     REORDERED.store(true, Ordering::Relaxed);
-    let Some(&off) = group.shown.get(i) else {
+    let Some(&off) = shown.get(i) else {
         return Some(None);
     };
     let record = MEMBERS.iter().find(|m| m.0 == off)?.1;
@@ -1200,6 +1224,12 @@ unsafe extern "system" fn item(from: *const [usize; 3]) -> usize {
     let made = unsafe { std::mem::transmute::<usize, Item>(base + ITEM)(&words) };
     if made != 0 && RECORDS.get().is_some() {
         name_item(made, words[2]);
+    }
+    if made != 0
+        && graphics_tabs::building() != graphics_tabs::Building::Neither
+        && let Some(off) = offset_of(open_settings().menu, words[2], 1)
+    {
+        graphics_tabs::built(made, off);
     }
     mouse_items::built(base, made, words[2]);
     if DUMP.load(Ordering::Relaxed) {

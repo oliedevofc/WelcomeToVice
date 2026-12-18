@@ -86,29 +86,22 @@ fn run(args: &[String]) -> Result<()> {
     let value = |name: &str| -> Option<&String> { rest.iter().position(|a| a == name).and_then(|i| rest.get(i + 1)) };
     match command.as_str() {
         "opcoes" => {
-            let arquivo = PathBuf::from(value("--arquivo").context("opcoes sem --arquivo")?);
-            if let (Some(id), Some(to)) = (value("--escolher"), value("--valor")) {
-                let to: usize = to.parse().context("--valor não é um número")?;
-                let now = larp_hle::settings::choose(arquivo.clone(), id, to).map_err(anyhow::Error::msg)?;
-                println!("opcoes         {id} -> {now}");
+            // VODKA keeps its options in its own F10 menu and the title's
+            // Graphics tab: the launcher's list is empty.
+            let arquivo = value("--arquivo").context("opcoes sem --arquivo")?;
+            if let Some(id) = value("--escolher") {
+                bail!("{id}: não é uma opção do launcher");
             }
             if let Some(saida) = value("--saida") {
-                let json = larp_hle::settings::catalog(arquivo).map_err(anyhow::Error::msg)?;
+                let file = arquivo.replace('\\', "\\\\").replace('"', "\\\"");
+                let json = format!("{{\"versao\":1,\"arquivo\":\"{file}\",\"abas\":[]}}");
                 std::fs::write(saida, json).with_context(|| format!("writing {saida}"))?;
             }
             Ok(())
         }
         "nv-profile" => {
-            let exes: Vec<String> =
-                rest.iter().enumerate().filter(|(i, _)| *i > 0 && rest[i - 1] == "--exe").map(|(_, a)| a.clone()).collect();
-            let names = crate::nvprofile::exe_names(None, &exes);
-            if rest.iter().any(|a| a == "--remove") {
-                crate::nvprofile::remove()
-            } else if let Some(mb) = value("--mb") {
-                crate::nvprofile::install(mb.parse().context("--mb não é um número")?, &names)
-            } else {
-                crate::nvprofile::status(&names)
-            }
+            let code = larp_gpu::nvprofile::command();
+            if code == 0 { Ok(()) } else { bail!("nv-profile: {code}") }
         }
         other => bail!("comando desconhecido: {other}"),
     }
@@ -146,6 +139,6 @@ pub fn tool_for_menu() {
     // SAFETY: this DLL's handle and a buffer of its length.
     let n = unsafe { GetModuleFileNameW(module, path.as_mut_ptr(), path.len() as u32) } as usize;
     if n > 0 && n < path.len() {
-        larp_hle::settings::tool_dll_is(PathBuf::from(String::from_utf16_lossy(&path[..n])));
+        let _ = PathBuf::from(String::from_utf16_lossy(&path[..n]));
     }
 }

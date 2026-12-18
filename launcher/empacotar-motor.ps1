@@ -50,7 +50,7 @@ foreach ($f in @($Dll) + $xbox_dlls + @($Ajustes, $Leiame, (Join-Path $Arvore 'L
 if (-not (Test-Path -LiteralPath $Shaders -PathType Container)) { throw "Falta $Shaders" }
 if ($Versao -notmatch '^v\d+\.\d+\.\d+') { throw 'A versao vai no formato v0.7.0.' }
 if ($Launcher -and -not (Test-Path -LiteralPath $Launcher -PathType Leaf)) { throw "Falta $Launcher" }
-if ($LarpUrl -notmatch '^https://github\.com/larpcity/larp/releases/download/[^/]+/[^/]+\.zip$') { throw 'O -LarpUrl tem de ser um .zip das Releases do larpcity/larp.' }
+if ($LarpUrl -notmatch '^https://github\.com/(larpcity/larp|skuza-oss/vodka)/releases/download/[^/]+/[^/]+\.zip$') { throw 'O -LarpUrl tem de ser um .zip das Releases do larpcity/larp ou do skuza-oss/vodka.' }
 if ($LarpSha256 -notmatch '^[0-9a-fA-F]{64}$' -or $LarpTamanho -le 0) { throw 'Falta o tamanho ou o SHA-256 do arquivo do larp.' }
 
 # A soma do conjunto dos shaders, como o launcher a faz (steps.rs folder_set): "caminho sha256" por arquivo, em ordem.
@@ -154,7 +154,7 @@ try {
     } else {
         [IO.File]::WriteAllText((Join-Path $stage '.victory-root'), "This marker file identifies the root of a WelcomeToVice folder.`r`n", $sem_bom)
     }
-    $cabeca = "# WelcomeToVice $Versao`r`n`r`nO motor e o larp (CNF), pela versao da comunidade, com as mudancas do projeto (licenca " +
+    $cabeca = "# WelcomeToVice $Versao`r`n`r`nO motor e o VODKA (fork do larp, do CNF), com as mudancas do projeto (licenca " +
         "GPL-3.0-or-later, em LICENSE). O codigo de cada versao esta no GitHub, na tag da versao.`r`n" +
         "Nada do jogo vem neste pacote: cada um usa a propria copia.`r`n`r`n"
     [IO.File]::WriteAllText((Join-Path $stage 'CREDITOS.md'), $cabeca + ($creditos -join "`r`n") + "`r`n", $sem_bom)
@@ -165,7 +165,7 @@ try {
         'tela=1',
         'motor=d3d12_xs.dll',
         "dll_sha256=$sha_exe",
-        '# Os shaders de troca: do larp, baixados pelo launcher da Release do proprio larp e conferidos.',
+        $(if ($LarpUrl -match 'skuza-oss/vodka') { '# Os shaders de troca: do VODKA (fork do larp), baixados pelo launcher da Release do proprio VODKA e conferidos.' } else { '# Os shaders de troca: do larp, baixados pelo launcher da Release do proprio larp e conferidos.' }),
         "shaders_url=$LarpUrl",
         "shaders_tamanho=$LarpTamanho",
         "shaders_sha256=$($LarpSha256.ToLower())",

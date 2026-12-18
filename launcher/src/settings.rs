@@ -1,4 +1,4 @@
-//! The `VICTORY_*` and `LARP_*` settings: a batch file of `set NAME=value` lines (`scripts/ajustes.cmd`, or one of the player's
+//! The `VICTORY_*`, `LARP_*` and `WTV_*` (ours, in the engine) settings: a batch file of `set NAME=value` lines (`scripts/ajustes.cmd`, or one of the player's
 //! own), and a second one of what the player changed, here or in the title's F1 menu (which writes the same file).
 
 use std::collections::BTreeMap;
@@ -36,7 +36,7 @@ fn set_line(line: &str) -> Option<(String, String)> {
     let rest = rest.strip_prefix('"').map_or(rest, |r| r.trim_end_matches('"'));
     let (name, value) = rest.split_once('=')?;
     let name = name.trim();
-    ((name.starts_with("VICTORY_") || name.starts_with("LARP_"))
+    ((name.starts_with("VICTORY_") || name.starts_with("LARP_") || name.starts_with("WTV_"))
         && name.bytes().all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || b == b'_')
         && !PATHS.contains(&name))
     .then(|| (name.to_owned(), value.trim().to_owned()))
@@ -87,7 +87,7 @@ pub fn parse(text: &str) -> Vec<Setting> {
 
 /// `VICTORY_SEND_ASIDE` as `Send aside` (and `LARP_SKIP_INTRO` as `Skip intro`).
 pub fn plain_title(name: &str) -> String {
-    let words = name.trim_start_matches("VICTORY_").trim_start_matches("LARP_").replace('_', " ").to_lowercase();
+    let words = name.trim_start_matches("VICTORY_").trim_start_matches("LARP_").trim_start_matches("WTV_").replace('_', " ").to_lowercase();
     let mut letters = words.chars();
     letters.next().map(|f| f.to_uppercase().collect::<String>() + letters.as_str()).unwrap_or_default()
 }
@@ -386,6 +386,10 @@ mod tests {
         let all = effective(&lean, &BTreeMap::new(), true, Some(Path::new("S")));
         assert_eq!(all["VICTORY_STREAMLINE_DIR"], "S");
         assert_eq!(all["LARP_SKIP_INTRO"], "0");
+        // Our own engine switches (`WTV_*`) go to the engine as larp's do.
+        let ours = effective(&lean, &changes("set WTV_LEGACY_MUL=plain\r\n"), true, None);
+        assert_eq!(ours["WTV_LEGACY_MUL"], "plain");
+        assert_eq!(plain_title("WTV_LEGACY_MUL"), "Legacy mul");
         let off = effective(&lean, &changes("set VICTORY_STREAMLINE=0\r\n"), true, Some(Path::new("S")));
         assert!(!off.contains_key("VICTORY_STREAMLINE_DIR"));
     }

@@ -318,19 +318,20 @@ fn start() -> Result<()> {
     // After `--`, the title's own arguments (a relaunch the title asks for
     // passes them so).
     let title_args: Vec<String> = std::env::args().skip_while(|a| a != "--").skip(1).collect();
-    let host = settings.execute.then(crate::host_name::apply);
-    let (stream, card) = crate::run::menu_choices(&settings.game, None, None);
-    if let Some(host) = host {
-        crate::advisor::check(None, None);
-        crate::mods::load_all(host);
+    // Mods load before the title starts, as VODKA's `run` does.
+    if settings.execute {
+        crate::mods::start_ultrawide(settings.game.parent());
+        crate::mods::load_mods();
     }
+    let (stream, card) = (None, None);
     crate::run::run_attached(
         base,
         &settings.game,
         Unimplemented::Trap,
         false,
         settings.execute,
-        settings.console,
+        // Welcome to Vice: Series S unless the settings say otherwise.
+        settings.console.unwrap_or(Console::SeriesS),
         stream,
         card,
         &title_args,

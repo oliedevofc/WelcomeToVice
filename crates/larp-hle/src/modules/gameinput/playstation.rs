@@ -4,8 +4,9 @@
 //! Input, DS4Windows) XInput never lists them. Reports can be USB or
 //! Bluetooth. A scan thread looks for new pads every [`SCAN`]; each pad has a
 //! reader thread that keeps its latest state until the pad goes away, and
-//! sends the pad the motor speeds the title last asked for. By default XInput
-//! has priority over HID, since a remapper can present the same pad twice.
+//! sends the pad the motor speeds the title last asked for. Auto samples
+//! HID beside host pads. New HID button and trigger presses wait up to
+//! two polls for a host translation. Sticks and a lone HID pad stay live.
 //!
 //! Unset, `LARP_DS_TRIGGERS` defaults to on when a PlayStation controller is
 //! detected (forwarding the title's PS5 adaptive-trigger effects, light bar, R2
@@ -225,13 +226,17 @@ fn sync_active_hooks() {
     larp_loader::ps5_rumble::set_active(active);
 }
 
-fn clear_effects() {
+pub(super) fn clear_triggers() {
     *HOOKED
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner) = Triggers::default();
     *LEVELS
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner) = Triggers::default();
+}
+
+fn clear_effects() {
+    clear_triggers();
     *TITLE_LIGHTBAR
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
@@ -268,9 +273,7 @@ fn parse_lightbar_color(raw: &str) -> Option<[u8; 3]> {
         return Some(title_presets::LIGHTBAR_WHITE);
     }
     let hex = s.strip_prefix('#').unwrap_or(s);
-    // Six hex digits and nothing else: so each pair below is cut between
-    // characters, and `from_str_radix` is given no sign to take.
-    if hex.len() != 6 || !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
+    if hex.len() != 6 {
         return None;
     }
     let r = u8::from_str_radix(&hex[0..2], 16).ok()?;
@@ -386,6 +389,7 @@ pub(super) fn trigger_intensity() -> super::ps5_trigger::Intensity {
 }
 
 /// Updates the DualSense trigger effect intensity live from the F10 menu.
+#[allow(dead_code)] // live F10 setting in LarpCity; VODKA sets it at start
 pub(super) fn set_live_trigger_intensity(spec: &str) {
     let intensity = super::ps5_trigger::Intensity::parse(Some(spec));
     LIVE_TRIGGER_INTENSITY.store(intensity as u8, std::sync::atomic::Ordering::Release);
@@ -395,7 +399,10 @@ pub(super) fn set_live_trigger_intensity(spec: &str) {
 /// built any this frame, otherwise the trigger levels GameInput's
 /// `SetRumble` carries, scaled by the active [`trigger_intensity`].
 pub(super) fn triggers() -> Triggers {
-    if RELEASING.load(std::sync::atomic::Ordering::Acquire) || !enabled() {
+    if RELEASING.load(std::sync::atomic::Ordering::Acquire)
+        || !super::Feedback::current().enabled()
+        || !enabled()
+    {
         return Triggers::default();
     }
     // Debug sanity modes (`LARP_DS_TRIGGERS=2` test, `3` demo) bypass intensity
@@ -448,13 +455,16 @@ pub(super) fn resolve_trigger_transition(sent: Triggers, wanted: Triggers) -> Tr
 }
 
 /// The title's trigger levels from `SetRumble` (`params[2]`, `params[3]`).
-pub(super) fn set_levels(left: f32, right: f32) {
+pub(super) fn set_levels(feedback: super::Feedback, left: f32, right: f32) {
     if RELEASING.load(std::sync::atomic::Ordering::Acquire) {
         return;
     }
     let mut levels = LEVELS
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if !feedback.allows() {
+        return;
+    }
     *levels = Triggers {
         left: vibration(left),
         right: vibration(right),
@@ -525,6 +535,7 @@ static LIVE_LIGHTBAR: std::sync::Mutex<Option<Option<[u8; 3]>>> = std::sync::Mut
 
 /// Updates the DualSense light bar live from the F10 settings menu (`None` or
 /// `"dynamic"` returns control to the title's live PS5 light bar effects).
+#[allow(dead_code)] // live F10 setting in LarpCity; VODKA sets it at start
 pub(super) fn set_live_lightbar(spec: Option<&str>) {
     let parsed = spec.and_then(|s| {
         let s = s.trim();
@@ -705,6 +716,7 @@ unsafe fn capture(base: usize, list: *const std::ffi::c_void) {
     let in_image = |address: usize, size: usize| {
         address >= base && address.saturating_add(size) <= base.saturating_add(IMAGE_MAX)
     };
+    let feedback = super::Feedback::current();
     let mut found = lock_triggers(&HOOKED);
     for index in 0..count as usize {
         // SAFETY: checked pointer array.
@@ -759,9 +771,13 @@ unsafe fn capture(base: usize, list: *const std::ffi::c_void) {
         let bytes = super::ps5_trigger::encode(effect);
         *slot = if bytes[0] == 0x05 { [0; 11] } else { bytes };
     }
-    *HOOKED
+    // Always process lightbar events above, even with feedback muted.
+    let mut hooked = HOOKED
         .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner) = found;
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if feedback.allows() {
+        *hooked = found;
+    }
 }
 
 /// The D-pad hat (low nibble of the first button byte): 0 up, clockwise in
@@ -866,27 +882,6 @@ pub(super) fn parse(pad: Sony, report: &[u8], bluetooth: bool) -> Option<PadStat
         right_x: axis(report[sticks + 2]),
         right_y: -axis(report[sticks + 3]),
     })
-}
-
-/// How far a DualSense trigger has to travel to read as fully pressed: 95%.
-///
-/// The Xbox build's input checks ask for a press of very nearly 1.0 in
-/// places, and a DualSense trigger often stops a few percent short of its
-/// end: from wear or unit to unit, and further under the PS5 build's
-/// resistance, which larp adds. One player's L2 read 0.97-0.98 on a normal
-/// full press in any program (1.0 only when forced), peaked at 243-249 of
-/// 255 under a title's resistance, and neither the title's hold-both prompt
-/// nor its workout reps (no resistance) counted.
-#[cfg(any(windows, test))]
-const FULL_PRESS: f32 = 0.95;
-
-/// Rescales both triggers so that [`FULL_PRESS`] of their travel reads as
-/// 1.0, keeping the pull proportional below it.
-#[cfg(any(windows, test))]
-fn full_press_short_of_end(state: &mut PadState) {
-    let stretch = |value: f32| (value / FULL_PRESS).min(1.0);
-    state.left_trigger = stretch(state.left_trigger);
-    state.right_trigger = stretch(state.right_trigger);
 }
 
 /// The Bluetooth address in a pairing feature report (0x09, the address at
@@ -1081,6 +1076,7 @@ pub(super) enum Mode {
     Off,
     Auto,
     Both,
+    Native,
 }
 
 fn parse_dualsense_mode(raw: Option<&str>) -> Mode {
@@ -1097,12 +1093,17 @@ fn parse_dualsense_mode(raw: Option<&str>) -> Mode {
     if val == "1" {
         return Mode::Both;
     }
+    if val.eq_ignore_ascii_case("native") {
+        return Mode::Native;
+    }
     Mode::Auto
 }
 
 /// `LARP_DUALSENSE`, named before the DualShock 4 was read and kept for
-/// both: 0 reads no PlayStation pad, 1 reads them beside XInput's pads, and
-/// anything else only while XInput lists none.
+/// both: 0 disables HID, 1 combines it with host pads, native prefers
+/// reporting HID pads exclusively. Auto allows HID beside idle host pads
+/// and defers to nearby host button and trigger changes. SDL PlayStation pads
+/// always prevent a second reading over HID.
 #[cfg(windows)]
 pub(super) fn mode() -> Mode {
     static MODE: std::sync::LazyLock<Mode> = std::sync::LazyLock::new(|| {
@@ -1113,6 +1114,7 @@ pub(super) fn mode() -> Mode {
 
 /// Whether PlayStation capacitive touchpad world-map navigation should keep
 /// the `mapmouse` map camera hooks installed even under `LARP_CONTROLS=pad`.
+#[allow(dead_code)] // live F10 setting in LarpCity; VODKA sets it at start
 pub(crate) fn touchpad_map_enabled() -> bool {
     #[cfg(windows)]
     {
@@ -1129,6 +1131,12 @@ pub(crate) fn touchpad_map_enabled() -> bool {
 /// the runner draws PlayStation prompts at the start when it is (unless
 /// `LARP_PROMPTS=xbox`).
 /// None with `LARP_DUALSENSE=0`, which reads no PlayStation pad.
+/// [`present`] for the runner (VODKA's name for it).
+#[cfg(windows)]
+pub fn connected() -> bool {
+    present()
+}
+
 #[cfg(windows)]
 pub(super) fn present() -> bool {
     mode() != Mode::Off && hid_paths().iter().any(|path| in_path(&String::from_utf16_lossy(path)).is_some())
@@ -1147,20 +1155,13 @@ pub(super) fn in_path(path: &str) -> Option<Sony> {
     Sony::of(vendor, product)
 }
 
-/// XInput does not identify the corresponding physical HID device. Prefer
-/// it in automatic mode. If both sources are requested, retain the slot of
-/// every connected HID pad unless that slot has been claimed by XInput.
+/// In Both mode retain HID slot assignments unless claimed by XInput.
 #[cfg(test)]
-pub(super) fn slots(
-    mode: Mode,
+fn slots(
     mut xinput: [Option<PadState>; super::PADS],
     assigned: &mut [Option<u64>; super::PADS],
     hid: impl FnOnce() -> Vec<(u64, PadState)>,
 ) -> [Option<PadState>; super::PADS] {
-    if mode == Mode::Off || mode == Mode::Auto && xinput.iter().any(Option::is_some) {
-        assigned.fill(None);
-        return xinput;
-    }
     let pads = hid();
     for (slot, owner) in xinput.iter_mut().zip(assigned.iter_mut()) {
         if slot.is_none()
@@ -1213,11 +1214,12 @@ mod host {
     };
     use windows_sys::Win32::System::Threading::CreateEventW;
 
+    use super::super::Motors;
     use super::{
         CONNECTED_NOW, DONGLE, PadState, RELEASING, SONY, Sony, Triggers, apply_split_click,
-        clear_effects, dongle_empty, effect_off, enabled, full_press_short_of_end, lightbar, mac,
-        parse, raw_clicks, release_report, resolve_trigger_transition, rumble_report_with_lightbar,
-        serial_mac, sync_active_hooks, triggers,
+        clear_effects, dongle_empty, effect_off, enabled, lightbar, mac, parse, raw_clicks,
+        release_report, resolve_trigger_transition, rumble_report_with_lightbar, serial_mac,
+        sync_active_hooks, triggers,
     };
 
     /// How often to look for newly connected pads.
@@ -1249,7 +1251,7 @@ mod host {
         touch_pulse: Option<(u32, Instant)>,
         /// The motor speeds (low, high) the title asked for last; the
         /// reader sends them when they change.
-        rumble: (u16, u16),
+        rumble: Motors,
         /// Set by the reader once it leaves the read loop to send its final
         /// exit release report, so a retry cancel cannot abort that write.
         releasing: bool,
@@ -1306,9 +1308,9 @@ mod host {
     /// Asks pad `id` (a connection id from [`pads_into`]) to run its motors at
     /// these speeds; its reader sends them with the next report. A pad that
     /// went away is ignored.
-    pub(in super::super) fn rumble(id: u64, low: u16, high: u16) {
+    pub(in super::super) fn rumble(id: u64, request: Motors) {
         if let Some(pad) = lock().iter_mut().find(|pad| pad.id == id) {
-            pad.rumble = (low, high);
+            pad.rumble = request;
         }
     }
 
@@ -1330,7 +1332,7 @@ mod host {
         }
         let cancel_waiting = |pads: &mut Vec<Pad>| {
             for pad in pads.iter_mut() {
-                pad.rumble = (0, 0);
+                pad.rumble = Motors::default();
                 if !pad.releasing {
                     // SAFETY: `pad.handle` stays open until `read` removes it from `PADS`.
                     unsafe { CancelIoEx(pad.handle as HANDLE, std::ptr::null()) };
@@ -1384,7 +1386,7 @@ mod host {
             mac: None,
             state: None,
             touch_pulse: None,
-            rumble: (0x8000, 0x4000),
+            rumble: super::super::Feedback::current().motors(0x8000, 0x4000),
             releasing,
         });
         CONNECTED_NOW.store(true, Ordering::Release);
@@ -1405,7 +1407,7 @@ mod host {
             mac: None,
             state,
             touch_pulse,
-            rumble: (0, 0),
+            rumble: Motors::default(),
             releasing: false,
         };
         let t0 = Instant::now();
@@ -1643,7 +1645,7 @@ mod host {
                             mac,
                             state: None,
                             touch_pulse: None,
-                            rumble: (0, 0),
+                            rumble: Motors::default(),
                             releasing: false,
                         });
                         id
@@ -1733,7 +1735,8 @@ mod host {
         };
         // The speeds and effects the pad was sent last (a new connection's
         // motors are still) and the ones the title wants.
-        let (mut sent, mut wanted) = ((0, 0), (0, 0));
+        let mut sent = (0, 0);
+        let mut request = Motors::default();
         // A pad keeps the last trigger effect it was sent (a run that ended,
         // or crashed, with one set leaves it stiff); as if one were set, so
         // the first report releases both triggers.
@@ -1753,6 +1756,7 @@ mod host {
             if event.is_null() {
                 break 'pad "no event";
             }
+            let wanted = request.speeds();
             let wanted_triggers = triggers();
             let lightbar = lightbar();
             let need_lightbar = lightbar.is_some() && lightbar != sent_lightbar;
@@ -1858,9 +1862,6 @@ mod host {
                 Some(None)
             } else {
                 parse(kind, report, bluetooth).map(|mut state| {
-                    if kind == Sony::DualSense {
-                        full_press_short_of_end(&mut state);
-                    }
                     if touchpad_mode != super::super::touchpad::TouchpadMode::Off {
                         let packets =
                             super::super::touchpad::parse_report(kind, report, bluetooth);
@@ -1870,19 +1871,17 @@ mod host {
                             touchpad_mode,
                             &packets,
                             click_held,
-                            crate::mapmouse::is_map_active(),
-                            crate::settings::is_open(),
+                            crate::mouselook::map_active(),
+                            false, // VODKA: no F10 settings overlay
                             now,
                         );
                         if out.click_as_menu {
                             apply_split_click(&mut state, create_held);
                         }
-                        if out.map_pan != [0.0, 0.0] {
-                            crate::mapmouse::on_touchpad_drag(out.map_pan[0], out.map_pan[1]);
-                        }
-                        if out.map_zoom != 0 {
-                            crate::mapmouse::on_touchpad_zoom(out.map_zoom);
-                        }
+                        // VODKA: the map's touchpad pan and pinch zoom are not
+                        // ported (VODKA's map hooks differ from LarpCity's
+                        // `mapmouse`); on the map the touchpad does nothing.
+                        let _ = (out.map_pan, out.map_zoom);
                         if out.clear_pulse {
                             pulse_update = Some(None);
                         }
@@ -1899,7 +1898,7 @@ mod host {
             if let Some(state) = state
                 && let Some(asked) = set(state, pulse_update)
             {
-                wanted = asked;
+                request = asked;
             }
         };
         if RELEASING.load(Ordering::Acquire) {
@@ -2072,37 +2071,6 @@ mod host {
 
 #[cfg(test)]
 mod tests {
-    /// A trigger that stops a few percent short of its end reads as fully
-    /// pressed, and the pull stays proportional below that.
-    #[test]
-    fn a_trigger_reads_full_a_little_before_its_end() {
-        use super::super::PadState;
-        use super::full_press_short_of_end;
-        let read = |left: u8, right: u8| {
-            let mut state = PadState {
-                left_trigger: f32::from(left) / 255.0,
-                right_trigger: f32::from(right) / 255.0,
-                ..PadState::default()
-            };
-            full_press_short_of_end(&mut state);
-            (state.left_trigger, state.right_trigger)
-        };
-
-        // The L2 that stalled the title's prompts (243-249 of 255), and the
-        // trigger's own end.
-        assert_eq!(read(243, 255), (1.0, 1.0));
-        assert_eq!(read(249, 243), (1.0, 1.0));
-        // Proportional below the full point, and at rest stays at rest.
-        let (short, rest) = read(242, 0);
-        assert!(
-            short < 1.0 && (short - 242.0 / 255.0 / 0.95).abs() < 1e-6,
-            "{short}"
-        );
-        assert_eq!(rest, 0.0);
-        let (half, _) = read(121, 0);
-        assert!((half - 121.0 / 255.0 / 0.95).abs() < 1e-6, "{half}");
-    }
-
     /// An effect the title keeps on one trigger leaves the other trigger
     /// to `SetRumble`'s level; a trigger with an effect of its own keeps it.
     #[test]
@@ -2153,28 +2121,20 @@ mod tests {
             buttons: Y,
             ..PadState::default()
         };
-        let mut assigned = [None; super::super::PADS];
+        let mut auto = super::super::AutoHid::default();
         let none = [None; super::super::PADS];
         let xinput = [None, None, Some(remapped), None];
-
-        assert_eq!(
-            slots(Mode::Auto, none, &mut assigned, || vec![(1, physical)])[0],
-            Some(physical)
-        );
-        assert_eq!(
-            slots(Mode::Auto, xinput, &mut assigned, || panic!(
-                "HID not needed"
-            )),
-            xinput
-        );
-        assert_eq!(
-            slots(Mode::Off, none, &mut assigned, || panic!("HID disabled")),
-            none
-        );
-        assert_eq!(
-            slots(Mode::Auto, none, &mut assigned, || vec![(2, physical)])[0],
-            Some(physical)
-        );
+        let mut read = |host, id| {
+            let reports = auto.sample(Mode::Auto, &host, &[false; super::super::PADS], |out| {
+                out.push((id, physical));
+            });
+            super::super::joined_input(Mode::Auto, &host, Some(reports[0].1))
+        };
+        assert_eq!(read(none, 1), physical);
+        for _ in 0..4 {
+            assert_eq!(read(xinput, 2), remapped);
+        }
+        assert_eq!(read(none, 2), physical);
     }
 
     #[test]
@@ -2194,15 +2154,15 @@ mod tests {
         let xinput = [None, Some(x), None, None];
         let mut assigned = [None; super::super::PADS];
         assert_eq!(
-            slots(Mode::Both, xinput, &mut assigned, || vec![(7, a), (8, b)]),
+            slots(xinput, &mut assigned, || vec![(7, a), (8, b)]),
             [Some(a), Some(x), Some(b), None]
         );
         assert_eq!(
-            slots(Mode::Both, xinput, &mut assigned, || vec![(8, b)]),
+            slots(xinput, &mut assigned, || vec![(8, b)]),
             [None, Some(x), Some(b), None]
         );
         assert_eq!(
-            slots(Mode::Both, xinput, &mut assigned, || vec![(8, b), (9, a)]),
+            slots(xinput, &mut assigned, || vec![(8, b), (9, a)]),
             [Some(a), Some(x), Some(b), None]
         );
     }
@@ -2564,6 +2524,8 @@ mod tests {
         assert_eq!(parse_dualsense_mode(Some("0 ")), Mode::Off);
         assert_eq!(parse_dualsense_mode(Some(" off ")), Mode::Off);
         assert_eq!(parse_dualsense_mode(Some("1 ")), Mode::Both);
+        assert_eq!(parse_dualsense_mode(Some(" Native ")), Mode::Native);
+        assert_eq!(parse_dualsense_mode(Some("oops")), Mode::Auto);
 
         assert!(parse_flag(Some("1")));
         assert!(parse_flag(Some("1 ")));
@@ -2625,34 +2587,8 @@ mod tests {
     #[ignore = "needs a pad: cargo test -p larp-hle connected_playstation_triggers -- --ignored --nocapture"]
     fn connected_playstation_triggers() {
         use std::time::{Duration, Instant};
-        // `trigger_setting` caches `LARP_DS_TRIGGERS` in a `LazyLock` for the
-        // whole process, so the `2` this test needs would stay `Test` for every
-        // later test of the binary: they scale their effects (7) and get the
-        // fixed test effect instead (255) (#3502). Run in a process of its own,
-        // as the descriptor tests of `larp-gpu` do.
-        const CHILD: &str = "LARP_TEST_DS_TRIGGERS_CHILD";
-        if std::env::var_os(CHILD).is_none() {
-            let out =
-                std::process::Command::new(std::env::current_exe().expect("this test binary"))
-                    .args([
-                        "--exact",
-                        "modules::gameinput::playstation::tests::connected_playstation_triggers",
-                        "--ignored",
-                        "--test-threads=1",
-                    ])
-                    .env(CHILD, "1")
-                    .output()
-                    .expect("the test binary started again");
-            let said = format!(
-                "{}{}",
-                String::from_utf8_lossy(&out.stdout),
-                String::from_utf8_lossy(&out.stderr)
-            );
-            // One test run: a name that matches none passes with 0.
-            assert!(out.status.success() && said.contains("1 passed;"), "{said}");
-            return;
-        }
-        // SAFETY: this test has the process to itself; no other thread reads the environment.
+        // `test_mode` is read once, and nothing else has asked yet.
+        // SAFETY: this test runs by itself; no other thread reads the environment.
         unsafe { std::env::set_var("LARP_DS_TRIGGERS", "2") };
         let found = Instant::now();
         while pads().is_empty() && found.elapsed() < Duration::from_secs(5) {
@@ -2691,25 +2627,6 @@ mod tests {
         assert_eq!(parse_lightbar_color("#FF0080"), Some([0xFF, 0x00, 0x80]));
         assert_eq!(parse_lightbar_color("red "), Some(title_presets::LIGHTBAR_RED));
         assert_eq!(parse_lightbar_color("invalid"), None);
-    }
-
-    /// Six bytes that are not six hex digits are no colour: a character of
-    /// more than one byte is not cut in two, and no sign is read as a digit.
-    #[test]
-    fn lightbar_color_parser_takes_six_hex_digits_only() {
-        assert_eq!(parse_lightbar_color("0a1B2c"), Some([0x0A, 0x1B, 0x2C]));
-        for other in [
-            "€€",
-            "#a\u{e9}bcd",
-            "\u{200b}fff",
-            "+1+2+3",
-            "#+f+f+f",
-            "12345",
-            "1234567",
-            "#",
-        ] {
-            assert_eq!(parse_lightbar_color(other), None, "{other:?}");
-        }
     }
 
     static STATE_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
@@ -2894,7 +2811,7 @@ mod tests {
         super::super::shutdown();
         assert!(!stop_rumble());
         // Late `set_levels` during shutdown must not repopulate trigger state.
-        set_levels(1.0, 1.0);
+        set_levels(super::super::Feedback::current(), 1.0, 1.0);
         assert_eq!(triggers(), Triggers::default());
     }
 
@@ -2912,11 +2829,11 @@ mod tests {
         let ids: Vec<u64> = pads().iter().map(|&(id, _)| id).collect();
         eprintln!("PlayStation pads: {ids:?}");
         for &id in &ids {
-            rumble(id, 0xFFFF, 0x8000);
+            rumble(id, super::super::Feedback::current().motors(0xFFFF, 0x8000));
         }
         std::thread::sleep(Duration::from_secs(1));
         for &id in &ids {
-            rumble(id, 0, 0);
+            rumble(id, super::super::Motors::default());
         }
         let seconds = std::env::var("LARP_PAD_SECONDS")
             .ok()

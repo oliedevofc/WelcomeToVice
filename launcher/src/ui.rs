@@ -21,6 +21,11 @@ use crate::steps::{COMMIT, Kind, MIN_BUILD, Part, Step, Wipe, lock, took};
 use crate::{Act, App, Place, pc, update};
 
 /// The tabs, in their order; the pages after them open from cards and the menu.
+/// (Mods is the last tab, and only in a launcher built with the `mods` feature:
+/// without it the page is there but nothing opens it.)
+#[cfg(feature = "mods")]
+pub const TABS: usize = 11;
+#[cfg(not(feature = "mods"))]
 pub const TABS: usize = 10;
 pub const HOME: usize = 0;
 pub const NEEDS: usize = 1;
@@ -32,9 +37,10 @@ pub const TROPHIES: usize = 6;
 pub const SETTINGS: usize = 7;
 pub const FOLDERS: usize = 8;
 pub const LOG: usize = 9;
-pub const UPDATES: usize = 10;
-pub const CREDITS: usize = 11;
-pub const PAGES: usize = 12;
+pub const MODS: usize = 10;
+pub const UPDATES: usize = 11;
+pub const CREDITS: usize = 12;
+pub const PAGES: usize = 13;
 const NAMES: [&str; PAGES] = [
     "Início",
     "Para jogar",
@@ -46,6 +52,7 @@ const NAMES: [&str; PAGES] = [
     "Ajustes",
     "Pastas",
     "Registro",
+    "Mods",
     "Atualizações",
     "Créditos",
 ];
@@ -58,6 +65,10 @@ const ROW: f32 = 58.0;
 const TROPHY: f32 = 104.0;
 const TROPHY_STEP: f32 = 116.0;
 const LOG_LINE: f32 = 25.0;
+const MOD_TOP: f32 = 256.0;
+const MOD_BOTTOM: f32 = 990.0;
+const MOD: f32 = 104.0;
+const MOD_STEP: f32 = 116.0;
 const FOCUS_MS: f32 = 150.0;
 const SLIDE_MS: f32 = 220.0;
 
@@ -908,6 +919,7 @@ pub fn most_scroll(a: &App) -> f32 {
     match a.page {
         SETTINGS => (rows(a).len() as f32 * ROW + 10.0 - (LIST_BOTTOM - LIST_TOP)).max(0.0),
         TROPHIES => (a.view.trophies.shown(a.view.filter).len() as f32 * TROPHY_STEP - (TROPHY_BOTTOM - TROPHY_TOP)).max(0.0),
+        MODS => (mod_count(a) as f32 * MOD_STEP - (MOD_BOTTOM - MOD_TOP)).max(0.0),
         LOG => (lock(&a.shared.log).len() as f32 * LOG_LINE - (LOG_BOTTOM - LOG_TOP - 40.0)).max(0.0),
         CREDITS => a.view.most[CREDITS],
         _ => 0.0,
@@ -1024,6 +1036,7 @@ fn list_step(a: &mut App, d: Dir) -> bool {
             TROPHY_TOP,
             TROPHY_BOTTOM,
         ),
+        (MODS, Some(Act::Mod(_))) => ((0..mod_count(a)).map(|n| (n as f32 * MOD_STEP, Act::Mod(n as u16))).collect(), MOD_STEP, MOD_TOP, MOD_BOTTOM),
         _ => return false,
     };
     let Some(at) = names.iter().position(|(_, act)| Some(act) == a.focus.as_ref()) else { return false };
@@ -1214,6 +1227,7 @@ fn all(a: &App, p: &mut Pen) {
         IMAGE => image(a, p, w),
         CONTROLS => controls(a, p, w),
         TROPHIES => trophies(a, p, w),
+        MODS => mods_page(a, p, w),
         SETTINGS => settings(a, p, w),
         FOLDERS => folders(a, p, w),
         LOG => log(a, p, w),
@@ -1395,6 +1409,19 @@ fn hints(a: &App) -> Vec<(&'static str, &'static str, Option<Act>)> {
             out.push((k("Y", "F2"), "Escrever", None));
         }
         Some(Act::Trophy(_)) => out.push((k("A", "Enter"), "Dar nome", None)),
+        Some(Act::Mod(n)) => {
+            let c = lock(&a.shared.mods);
+            let m = c.list.as_ref().and_then(|l| l.as_ref().ok()).and_then(|l| l.get(usize::from(*n)));
+            let word = match m.map(|m| (c.installed.get(&m.id), m)) {
+                Some((Some(v), m)) if *v == m.version => Some("Remover"),
+                Some((Some(_), _)) => Some("Atualizar"),
+                Some((None, m)) if c.blocked.contains(&m.id) => None,
+                _ => Some("Instalar"),
+            };
+            if let Some(word) = word {
+                out.push((k("A", "Enter"), word, None));
+            }
+        }
         Some(Act::Info(_)) | None => {}
         Some(_) => out.push((k("A", "Enter"), "Selecionar", None)),
     }
@@ -1906,7 +1933,8 @@ fn needs(a: &App, p: &mut Pen, w: f32) {
                 color: WARN,
                 help: match &want {
                     Some(w) => format!(
-                        "Vêm do GitHub do próprio larp ({} MB), conferidos pelo SHA-256. Jogar e Preparar também baixam.",
+                        "Vêm do GitHub do próprio {} ({} MB), conferidos pelo SHA-256. Jogar e Preparar também baixam.",
+                        w.origin(),
                         (w.size + (1 << 19)) >> 20
                     ),
                     None => "Faltam na pasta motor: sem eles o jogo não abre. Use Atualizar.".into(),
@@ -2522,6 +2550,106 @@ fn trophy_row(a: &App, p: &mut Pen, b: Box2, t: &Trophy) {
         p.glass(bx(bx0, b.y + 48.0, (bar_w * t.percent as f32 / 100.0).max(8.0), 8.0), 4.0, if done { MINT } else { GREEN_LIT }, 255);
     }
     p.right(bx(b.x + b.w - 90.0, b.y + 36.0, 66.0, 32.0), &format!("{}%", t.percent), p.font(F::Semi, 19.0), if done { TEXT } else { DIM });
+    if picked {
+        p.ring(b, 8.0);
+    }
+}
+
+/// How many mods the tab lists.
+fn mod_count(a: &App) -> usize {
+    lock(&a.shared.mods).list.as_ref().and_then(|l| l.as_ref().ok()).map_or(0, Vec::len)
+}
+
+/// The Mods tab: PortWatch's catalogue, the mods that install into the engine's folder of mods with one choice.
+fn mods_page(a: &App, p: &mut Pen, w: f32) {
+    let c = lock(&a.shared.mods).clone();
+    p.glass(bx(LEFT, 126.0, 330.0, 330.0), 10.0, CARD, 200);
+    p.icon(bx(LEFT, 126.0, 330.0, 330.0), 0xE74C, 96.0, FAINT);
+    p.spaced(bx(LEFT, 476.0, 380.0, 26.0), "MODS DO PORTWATCH", 15.0, MINT);
+    let big = p.font(F::Big, 64.0);
+    let count = c.installed.len().to_string();
+    p.text(bx(LEFT - 2.0, 498.0, 200.0, 84.0), &count, big, TEXT);
+    let cw = p.width(&count, big);
+    p.text(bx(LEFT + cw + 12.0, 528.0, 260.0, 40.0), if c.installed.len() == 1 { "instalado" } else { "instalados" }, p.font(F::Text, 22.0), DIM);
+    p.wrap(
+        bx(LEFT, 590.0, 360.0, 230.0),
+        "Os mods que funcionam no VODKA e trazem uma DLL pronta. Ficam em motor\\mods e carregam quando o jogo abre. São códigos de terceiros: o launcher confere que o arquivo é o do autor, mas não o que ele faz. Instale por sua conta.",
+        p.font(F::Text, 16.0),
+        FAINT,
+    );
+    let look = Act::ModsLook;
+    let b = bx(LEFT, 840.0, 230.0, 44.0);
+    p.glass(b, 22.0, if p.under(&look) || p.chosen(&look) { CARD_LIT } else { CARD }, 255);
+    p.center(b, if c.looking { "Procurando…" } else { "Procurar de novo" }, p.font(F::Semi, 17.0), TEXT);
+    p.on(b, look.clone(), true);
+    if p.chosen(&look) {
+        p.ring(b, 22.0);
+    }
+
+    let x0 = 520.0;
+    let lw = w - x0 - RIGHT;
+    p.text(bx(x0, 118.0, lw, 56.0), "Mods", p.font(F::Title, 40.0), TEXT);
+    let page = Act::Web(crate::mods::PAGE.to_owned());
+    p.text(bx(x0, 186.0, lw, 30.0), "Catálogo: portwatch-vi.xyz/mods", p.font(F::Text, 17.0), if p.under(&page) { TEXT } else { DIM });
+    p.on(bx(x0, 186.0, 320.0, 30.0), page, false);
+    let list = match &c.list {
+        Some(Ok(list)) if !list.is_empty() => list,
+        other => {
+            let text = match other {
+                _ if c.looking && c.seen.1 > 0 => format!("Olhando as releases dos mods no GitHub: {} de {}…", c.seen.0, c.seen.1),
+                _ if c.looking => "Buscando o catálogo do PortWatch…".to_owned(),
+                Some(Err(e)) => format!("Não deu para buscar os mods: {e}."),
+                Some(Ok(_)) => "Nenhum mod do catálogo se instala com um clique agora.".to_owned(),
+                None => "Abrindo o catálogo…".to_owned(),
+            };
+            p.wrap(bx(x0, MOD_TOP + 10.0, lw, 80.0), &text, p.font(F::Text, 19.0), DIM);
+            return;
+        }
+    };
+    p.clip_to(Some(bx(x0 - 12.0, MOD_TOP - 8.0, lw + 24.0, MOD_BOTTOM - MOD_TOP + 8.0)));
+    let mut y = MOD_TOP - a.scroll[MODS].min(most_scroll(a));
+    for (n, m) in list.iter().enumerate() {
+        if y > MOD_TOP - MOD_STEP && y < MOD_BOTTOM {
+            mod_row(p, bx(x0, y, lw, MOD), n, m, c.installed.get(&m.id), c.blocked.contains(&m.id));
+        }
+        y += MOD_STEP;
+    }
+    p.clip_to(None);
+}
+
+fn mod_row(p: &mut Pen, b: Box2, n: usize, m: &crate::mods::Mod, have: Option<&String>, blocked: bool) {
+    let act = Act::Mod(n as u16);
+    let picked = p.chosen(&act);
+    p.glass(b, 8.0, if picked { CARD_LIT } else { CARD }, if picked { 255 } else { 235 });
+    let (word, color, on) = match have {
+        Some(v) if *v == m.version => ("Remover", BAD, true),
+        Some(_) => ("Atualizar", WARN, true),
+        None if blocked => ("Bloqueado", CARD_LIT, false),
+        None => ("Instalar", GREEN, false),
+    };
+    let icon = bx(b.x + 16.0, b.y + 16.0, 72.0, 72.0);
+    p.glass(icon, 6.0, if on { GREEN } else { CARD_LIT }, 255);
+    p.icon(icon, if on { 0xE73E } else { 0xE74C }, 30.0, if on { WHITE } else { DIM });
+    let button_w = 150.0;
+    let tw = b.w - 112.0 - button_w - 40.0;
+    p.on(b, act.clone(), true);
+    p.text(bx(b.x + 112.0, b.y + 12.0, tw, 32.0), &m.name, p.font(F::Semi, 22.0), TEXT);
+    let line = match have {
+        Some(v) if *v != m.version => format!("{} · {} (instalada: {v})", m.author, m.version),
+        _ => format!("{} · {}", m.author, m.version),
+    };
+    p.text(bx(b.x + 112.0, b.y + 44.0, tw, 26.0), &line, p.font(F::Text, 16.0), DIM);
+    let mut summary = m.summary.clone();
+    if blocked && have.is_none() {
+        summary = "O antivírus do Windows apontou um arquivo deste mod como ameaça e o apagou: não se instala.".into();
+    }
+    if summary.chars().count() > 120 {
+        summary = summary.chars().take(117).collect::<String>() + "…";
+    }
+    p.text(bx(b.x + 112.0, b.y + 70.0, tw, 24.0), &summary, p.font(F::Text, 15.0), FAINT);
+    let bb = bx(b.x + b.w - button_w - 20.0, b.y + 30.0, button_w, 44.0);
+    p.glass(bb, 22.0, color, if picked { 255 } else { 200 });
+    p.center(bb, word, p.font(F::Semi, 17.0), WHITE);
     if picked {
         p.ring(b, 8.0);
     }

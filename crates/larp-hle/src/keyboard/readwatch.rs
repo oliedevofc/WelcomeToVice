@@ -95,7 +95,7 @@ static TITLE: AtomicUsize = AtomicUsize::new(0);
 /// on the screen starts the watch's thread, if asked for.
 pub(super) fn look(base: usize) {
     static STARTED: AtomicBool = AtomicBool::new(false);
-    if STARTED.load(Relaxed) || crate::travel::here().is_none() {
+    if STARTED.load(Relaxed) || crate::player_at::here().is_none() {
         return;
     }
     STARTED.store(true, Relaxed);
