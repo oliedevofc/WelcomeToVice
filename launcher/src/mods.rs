@@ -9,7 +9,9 @@
 //! file of another mod or of the player's is never written over.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
+use std::process::Command;
 
 use crate::json;
 use crate::update::fetch;
@@ -31,6 +33,19 @@ const CACHE: &str = "releases.txt";
 const MANIFEST_EXT: &str = "txt";
 /// What a mod's archive may hold that is never put in place (programs and scripts that would run outside the game).
 const NEVER: [&str; 9] = ["exe", "bat", "cmd", "ps1", "vbs", "msi", "lnk", "scr", "com"];
+
+/// Mods with a file an antivirus is known to have judged a threat, and the name it gave. A mod that writes into
+/// another program looks like a virus to some, and a virus may come as a mod: the launcher cannot tell which, and
+/// says so before installing.
+/// (16/12: Microsoft Defender, on the `dxgi.dll` of menyoo-dx12.)
+const ACCUSED: [(&str, &str); 1] = [("menyoo-dx12", "Trojan:Win32/Posilod.CA!cl")];
+/// The sites a mod's pictures are taken from: where the catalogue's authors keep them. No other is asked.
+const PICTURES_FROM: [&str; 5] =
+    ["raw.githubusercontent.com", "avatars.githubusercontent.com", "user-images.githubusercontent.com", "github.com", "i.imgur.com"];
+/// The pictures already downloaded (inside [`STATE`]).
+const PICTURES: &str = "imagens";
+/// The biggest picture taken, in bytes.
+const PICTURE_MOST: &str = "12000000";
 
 /// A file of a release.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -60,6 +75,15 @@ pub struct Mod {
     pub tag: String,
     pub summary: String,
     pub repo: String,
+    /// The catalogue's kind of mod (`menus`, `fun`…) and the license its author says.
+    pub category: String,
+    pub licence: String,
+    /// The author's long text (Markdown).
+    pub body: String,
+    /// Where its logo may be, best first: its icon, its banner, its author's picture.
+    pub logos: Vec<String>,
+    /// The pictures of its page: the banner and the gallery.
+    pub shots: Vec<String>,
     /// What would be taken of its release ([`wanted`]); empty until looked at.
     pub files: Vec<File>,
 }
@@ -67,6 +91,20 @@ pub struct Mod {
 impl Mod {
     pub fn page(&self) -> String {
         format!("https://github.com/{}", self.repo)
+    }
+    /// What an antivirus is known to have called a file of it, if any has.
+    pub fn accused(&self) -> Option<&'static str> {
+        ACCUSED.iter().find(|a| a.0 == self.id).map(|a| a.1)
+    }
+    pub fn kind(&self) -> &'static str {
+        match self.category.as_str() {
+            "menus" => "Menus e trainers",
+            "fun" => "Diversão",
+            "fixes" => "Consertos",
+            "hooks" => "Ferramentas",
+            "graphics" => "Gráficos",
+            _ => "Outros",
+        }
     }
 }
 
@@ -78,7 +116,7 @@ pub struct Catalog {
     pub seen: (usize, usize),
     pub list: Option<Result<Vec<Mod>, String>>,
     pub installed: BTreeMap<String, String>,
-    /// The mods Windows' antivirus took a file of ([`blocked`]): not installed again.
+    /// The mods Windows' antivirus took a file of ([`blocked`]): the player is told before another try.
     pub blocked: BTreeSet<String>,
 }
 
@@ -108,19 +146,26 @@ fn safe_rel(rel: &str) -> bool {
     !rel.is_empty() && !rel.contains(':') && !rel.starts_with(['/', '\\']) && rel.split(['/', '\\']).all(|p| !p.is_empty() && p != "." && p != "..")
 }
 
+/// Whether a picture may be asked for at this address: `https`, one of [`PICTURES_FROM`], nothing odd in it.
+fn safe_picture(url: &str) -> bool {
+    url.len() < 500
+        && url.bytes().all(|b| b.is_ascii_alphanumeric() || b"-_.~:/?=&%+@,()".contains(&b))
+        && url.strip_prefix("https://").and_then(|r| r.split_once('/')).is_some_and(|(host, _)| PICTURES_FROM.contains(&host))
+}
+
 /// The catalogue and the votes: the mods that work on the engine's port, that are not whole ports or servers, and
 /// whose newest release is on GitHub.
 pub fn parse_catalog(catalog: &str, votes: &str) -> Vec<Mod> {
     let (Some(catalog), Some(votes)) = (json::parse(catalog), json::parse(votes)) else { return Vec::new() };
-    let mut works: BTreeMap<String, (bool, String)> = BTreeMap::new();
+    let mut works: BTreeMap<String, (bool, String, String)> = BTreeMap::new();
     for m in votes.get("mods").list() {
         let yes = m.get("works").list().iter().any(|w| w.get("build").text() == PORT && w.get("yes").num() > 0.0);
-        works.insert(m.get("id").text(), (yes, m.get("gh").get("release").get("tag").text()));
+        works.insert(m.get("id").text(), (yes, m.get("gh").get("release").get("tag").text(), m.get("gh").get("avatar").text()));
     }
     let mut out = Vec::new();
     for m in catalog.get("mods").list() {
         let id = m.get("id").text();
-        let Some((true, voted_tag)) = works.get(&id) else { continue };
+        let Some((true, voted_tag, avatar)) = works.get(&id) else { continue };
         let category = m.get("category").text();
         if NOT_MODS.contains(&category.as_str()) || !plain(&id) {
             continue;
@@ -139,7 +184,30 @@ pub fn parse_catalog(catalog: &str, votes: &str) -> Vec<Mod> {
         let author = m.get("devs").at(0).get("name").text();
         let author = if author.is_empty() { repo.split('/').next().unwrap_or_default().to_owned() } else { author };
         let summary = m.get("summary").text().split_whitespace().collect::<Vec<_>>().join(" ");
-        out.push(Mod { id, name: m.get("name").text(), author, version, tag, summary, repo, files: Vec::new() });
+        let (icon, banner) = (m.get("iconUrl").text(), m.get("bannerUrl").text());
+        let mut logos = vec![icon, banner.clone(), avatar.clone()];
+        logos.retain(|u| safe_picture(u));
+        let mut shots: Vec<String> = Vec::new();
+        for url in std::iter::once(banner).chain(m.get("gallery").list().iter().map(json::Value::text)) {
+            if safe_picture(&url) && !shots.contains(&url) && shots.len() < 5 {
+                shots.push(url);
+            }
+        }
+        out.push(Mod {
+            id,
+            name: m.get("name").text(),
+            author,
+            version,
+            tag,
+            summary,
+            repo,
+            category,
+            licence: m.get("licence").text(),
+            body: m.get("body").text(),
+            logos,
+            shots,
+            files: Vec::new(),
+        });
     }
     out
 }
@@ -252,6 +320,49 @@ pub fn block(state_dir: &Path, id: &str) {
         let text: String = all.iter().map(|id| format!("{id}\r\n")).collect();
         let _ = std::fs::write(state(state_dir).join(BLOCKED), text);
     }
+}
+
+/// Mod `id` no longer noted so: it went in, and the antivirus left its files there.
+pub fn unblock(state_dir: &Path, id: &str) {
+    let mut all = blocked(state_dir);
+    if all.remove(id) {
+        let text: String = all.iter().map(|id| format!("{id}\r\n")).collect();
+        let _ = std::fs::write(state(state_dir).join(BLOCKED), text);
+    }
+}
+
+/// Whether these are the first bytes of a picture GDI+ reads (PNG, JPEG or GIF).
+fn is_picture(start: &[u8]) -> bool {
+    start.starts_with(b"\x89PNG\r\n\x1a\n") || start.starts_with(&[0xFF, 0xD8, 0xFF]) || start.starts_with(b"GIF8")
+}
+
+/// The picture at `url` as a file here: the one downloaded before, else asked for now. None: no picture there, or
+/// not of a kind that can be shown.
+pub fn picture(state_dir: &Path, url: &str) -> Option<PathBuf> {
+    if !safe_picture(url) {
+        return None;
+    }
+    // (Its name is its address' FNV-1a sum.)
+    let sum = url.bytes().fold(0xcbf2_9ce4_8422_2325u64, |h, b| (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3));
+    let dir = state(state_dir).join(PICTURES);
+    let file = dir.join(format!("{sum:016x}"));
+    if file.is_file() {
+        return Some(file);
+    }
+    std::fs::create_dir_all(&dir).ok()?;
+    let part = dir.join(format!("{sum:016x}.{:?}.parte", std::thread::current().id()).replace(['(', ')'], ""));
+    let done = Command::new(crate::pc::system("curl.exe"))
+        .args(["-fsSL", "--proto", "=https", "--max-time", "40", "--max-filesize", PICTURE_MOST, "-H", "User-Agent: WelcomeToVice-launcher", "-o"])
+        .arg(&part)
+        .arg(url)
+        .creation_flags(0x0800_0000)
+        .output();
+    let good = done.is_ok_and(|o| o.status.success()) && std::fs::read(&part).is_ok_and(|b| is_picture(&b));
+    if !good || std::fs::rename(&part, &file).is_err() {
+        let _ = std::fs::remove_file(&part);
+        return None;
+    }
+    Some(file)
 }
 
 pub fn forget(state_dir: &Path, id: &str) {
@@ -367,14 +478,14 @@ mod tests {
     use super::*;
 
     const CATALOG_TEXT: &str = r#"{"mods":[
-        {"id":"vi-trainer","name":"VI Trainer","repo":"IkBrian/VI-Trainer","forge":"github","category":"menus","summary":"A  trainer\nfor VI.","devs":[{"name":"Brian"}],"releases":[{"version":"v1.0.0","externalUrl":"https://github.com/IkBrian/VI-Trainer/releases/tag/v1.0.0"}]},
+        {"id":"vi-trainer","name":"VI Trainer","repo":"IkBrian/VI-Trainer","forge":"github","category":"menus","summary":"A  trainer\nfor VI.","iconUrl":"https://raw.githubusercontent.com/IkBrian/VI-Trainer/main/icon.png","bannerUrl":"http://raw.githubusercontent.com/x.png","gallery":["https://i.imgur.com/a.png","https://i.imgur.com/a.png","https://elsewhere.example/b.png"],"devs":[{"name":"Brian"}],"releases":[{"version":"v1.0.0","externalUrl":"https://github.com/IkBrian/VI-Trainer/releases/tag/v1.0.0"}]},
         {"id":"fastermp","name":"FasterMP","repo":"t/FasterMP","forge":"github","category":"multiplayer","releases":[{"version":"p1","externalUrl":"https://github.com/t/FasterMP/releases/tag/p1"}]},
         {"id":"amd-only","name":"AMD only","repo":"a/b","forge":"github","category":"fixes","releases":[]},
         {"id":"codeberg","name":"Elsewhere","repo":"c/d","forge":"codeberg","category":"fun","releases":[]},
         {"id":"no-release","name":"Voted tag","repo":"e/f","forge":"github","category":"fun","releases":[]}
     ]}"#;
     const VOTES_TEXT: &str = r#"{"mods":[
-        {"id":"vi-trainer","works":[{"build":"vodka","yes":2,"n":2}],"gh":{"release":{"tag":"v1.0.0"}}},
+        {"id":"vi-trainer","works":[{"build":"vodka","yes":2,"n":2}],"gh":{"avatar":"https://avatars.githubusercontent.com/u/1?v=4","release":{"tag":"v1.0.0"}}},
         {"id":"fastermp","works":[{"build":"vodka","yes":2,"n":2}]},
         {"id":"amd-only","works":[{"build":"larp-amd","yes":1,"n":1}]},
         {"id":"codeberg","works":[{"build":"vodka","yes":1,"n":1}]},
@@ -392,6 +503,10 @@ mod tests {
         assert_eq!(mods[1].tag, "v2");
         assert_eq!(mods[1].author, "e");
         assert!(parse_catalog("not json", VOTES_TEXT).is_empty());
+        assert_eq!(mods[0].kind(), "Menus e trainers");
+        assert_eq!(mods[0].logos, ["https://raw.githubusercontent.com/IkBrian/VI-Trainer/main/icon.png", "https://avatars.githubusercontent.com/u/1?v=4"]);
+        assert_eq!(mods[0].shots, ["https://i.imgur.com/a.png"]);
+        assert!(mods[1].logos.is_empty());
     }
 
     #[test]
@@ -451,6 +566,28 @@ mod tests {
         assert!(safe_repo("IkBrian/VI-Trainer"));
         assert!(!safe_repo("a/b/c") && !safe_repo("../b") && !safe_repo("a"));
         assert!(safe_tag("v1.0.0+build") && !safe_tag("v1/../x") && !safe_tag(""));
+    }
+
+    #[test]
+    fn pictures_come_only_from_the_known_sites() {
+        assert!(safe_picture("https://raw.githubusercontent.com/o/r/main/a%20b.png"));
+        for bad in ["http://i.imgur.com/a.png", "https://i.imgur.com.evil.example/a.png", "https://evil.example/i.imgur.com/a.png", "https://i.imgur.com", "-o/x", "https://i.imgur.com/a b.png", "https://i.imgur.com/\"x"] {
+            assert!(!safe_picture(bad), "{bad}");
+        }
+        assert!(is_picture(b"\x89PNG\r\n\x1a\n...") && is_picture(b"GIF89a") && !is_picture(b"<svg>") && !is_picture(b"MZ"));
+    }
+
+    #[test]
+    fn a_mod_the_antivirus_took_can_be_tried_again() {
+        let dir = std::env::temp_dir().join(format!("wtv-mods-block-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        block(&dir, "a");
+        block(&dir, "b");
+        unblock(&dir, "a");
+        assert_eq!(blocked(&dir).into_iter().collect::<Vec<_>>(), ["b"]);
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert!(Mod { id: "menyoo-dx12".into(), ..Mod::default() }.accused().is_some());
+        assert!(Mod::default().accused().is_none());
     }
 
     /// The real catalogue (asks the internet; reads pages only, downloads no mod): `cargo test -- --ignored live`.

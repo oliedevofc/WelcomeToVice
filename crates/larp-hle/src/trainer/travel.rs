@@ -232,6 +232,16 @@ fn player() -> Option<Player> {
     (plausible(at) && others.iter().all(|o| plausible(*o) && apart(*o, at) < 25.0)).then_some(Player { body, owner, solid, node, at })
 }
 
+/// The player's body (for the F7 menu's hunter and its jumps).
+pub(crate) fn body() -> Option<usize> {
+    player().map(|p| p.body)
+}
+
+/// The title's image: its base and size, to tell its own addresses from the heap's.
+pub(crate) fn image() -> Option<(usize, usize)> {
+    Some((title()?, IMAGE as usize))
+}
+
 /// Where the player is.
 pub(crate) fn here() -> Option<Place> {
     player().map(|p| p.at)
@@ -402,6 +412,25 @@ pub(crate) fn jump_map() -> String {
         Some(to) => go(to, if to[2] - OVER_GROUND > 0.5 { FALL_MAP } else { FALL_SEA }),
         None => t("travel.say.open_map").to_owned(),
     }
+}
+
+/// For the hunter: puts the player `height` over where it stands, once, and
+/// lets it fall (no guard against a fall, as a jump has). A step first and a
+/// rest, as a jump's tries do (one that leans is drawn back otherwise).
+/// Whether it went up. Blocks: call it off the menu's thread.
+pub(crate) fn drop_from(height: f32) -> bool {
+    rest(Duration::from_millis(300));
+    take_step();
+    rest(Duration::from_millis(2100));
+    let Some(p) = player() else { return false };
+    let high = [p.at[0], p.at[1], p.at[2] + height];
+    if !plausible(high) || !put(&p, high, WRITE_FOR) {
+        return false;
+    }
+    std::thread::sleep(Duration::from_millis(150));
+    let up = here().is_some_and(|n| n[2] > p.at[2] + height * 0.5);
+    tracing::info!(from = ?p.at, height, up, "the F7 menu's hunter: a drop");
+    up
 }
 
 /// The same 3 m over where the player is: out of a hole, or of something.

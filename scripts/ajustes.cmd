@@ -5,6 +5,10 @@ rem By hand: call scripts\ajustes.cmd before opening the game from the same wind
 rem A line above a "set" is: rem <name> ~ <choices, with ;> ~ <what it does>. "rem == <group> ==" begins a group.
 rem No paths here: those are victory.toml's and the launcher's.
 
+rem == Menu no jogo ==
+rem Menu F7 ~ 0;1 ~ O menu com vida, teleporte, hora, clima e cidade, aberto no jogo com F7 ou RB + baixo. Desligado: o jogo fica sem ele.
+set WTV_F7=0
+
 rem == Controles ==
 rem Teclado e mouse nativos ~ 0;1 ~ Teclas de jogo de PC, uma tecla para cada coisa; o mouse fica solto nos menus e preso no jogo. 0: o teclado do larp.
 set VICTORY_KEYS_NATIVE=1

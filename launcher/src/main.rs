@@ -108,8 +108,11 @@ pub enum Act {
     Quit,
     /// A file or folder, as if double-clicked.
     Show(PathBuf),
-    /// A mod of the Mods tab (its place in the catalogue): installed, updated or removed.
+    /// A mod of the Mods tab (its place in the catalogue): its page.
     Mod(u16),
+    /// On a mod's page: asks whether to install (or update) it, or (`false`) to remove it; and the yes.
+    ModDo(bool),
+    ModYes,
     /// PortWatch's catalogue asked again.
     ModsLook,
 }
@@ -792,12 +795,12 @@ fn act(what: Act) {
         Act::Page(n) => {
             end_edit(true);
             app(|a| ui::open(a, n));
-            if n == ui::MODS && app(|a| lock(&a.shared.mods).list.is_none()) == Some(true) {
-                look_mods();
-            }
+            first_look();
         }
         Act::ModsLook => look_mods(),
-        Act::Mod(at) => mod_chosen(at),
+        Act::Mod(at) => mod_page(at),
+        Act::ModDo(install) => drop(app(|a| ui::mod_ask(a, Some(install)))),
+        Act::ModYes => mod_yes(),
         Act::Info(_) => {}
         Act::Trophy(id) => begin_edit(Editing::Name(id)),
         Act::Filter(n) => drop(app(|a| {
@@ -898,6 +901,13 @@ fn act(what: Act) {
     }
 }
 
+/// The catalogue, the first time the Mods tab is open.
+fn first_look() {
+    if app(|a| a.page == ui::MODS && lock(&a.shared.mods).list.is_none()) == Some(true) {
+        look_mods();
+    }
+}
+
 /// PortWatch's catalogue of mods, on a thread of its own.
 fn look_mods() {
     if let Some((shared, state)) = app(|a| (a.shared.clone(), a.state_dir.clone())) {
@@ -905,38 +915,26 @@ fn look_mods() {
     }
 }
 
-/// A mod chosen: installed if it is not (or is older), else removed once the player says so.
-fn mod_chosen(at: u16) {
-    let Some((m, have)) = app(|a| {
-        let c = lock(&a.shared.mods);
-        let m = c.list.as_ref()?.as_ref().ok()?.get(usize::from(at))?.clone();
-        let have = c.installed.get(&m.id).cloned();
-        if have.is_none() && c.blocked.contains(&m.id) {
-            return None;
-        }
-        Some((m, have))
-    })
-    .flatten() else {
-        return;
-    };
-    // (Asked out of the window's state: the question's own loop paints the window meanwhile.)
-    let Some(shared) = app(|a| a.shared.clone()) else { return };
-    match have {
-        Some(v) if v == m.version => {
-            let ask = format!("Remover o mod {} da pasta de mods do motor?", m.name);
-            if shared.ask(&ask) {
-                start(Step::Mod(at, false));
-            }
-        }
-        _ => {
-            let ask = format!(
-                "Instalar o mod {} ({}, de {})?\n\nÉ um código de terceiros, baixado do GitHub do autor. O launcher confere que o arquivo é o do autor, mas não o que ele faz.",
-                m.name, m.version, m.author
-            );
-            if shared.ask(&ask) {
-                start(Step::Mod(at, true));
-            }
-        }
+/// A mod chosen in the list: its page, with its pictures asked for on a thread of their own.
+fn mod_page(at: u16) {
+    let got = app(|a| {
+        ui::open_mod(a, at);
+        ui::mod_open(a).map(|(_, m, _)| (a.shared.clone(), a.state_dir.clone(), m.shots))
+    });
+    if let Some(Some((shared, state, shots))) = got {
+        std::thread::spawn(move || shared.look_shots(&state, &shots));
+    }
+}
+
+/// The yes to the question over a mod's page.
+fn mod_yes() {
+    let got = app(|a| {
+        let install = a.view.mod_ask?;
+        ui::mod_ask(a, None);
+        ui::mod_open(a).map(|(at, ..)| Step::Mod(at, install))
+    });
+    if let Some(Some(step)) = got {
+        start(step);
     }
 }
 
@@ -1138,10 +1136,11 @@ fn command(cmd: Cmd) {
         Cmd::Tab(by) => {
             end_edit(true);
             app(|a| {
-                if !a.view.menu {
+                if !a.view.menu && a.view.mod_ask.is_none() {
                     ui::tab(a, by);
                 }
             });
+            first_look();
         }
         Cmd::Menu => act(Act::Menu),
         Cmd::Scroll(by) => scroll(by * 600.0),
@@ -1289,8 +1288,11 @@ unsafe extern "system" fn window(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> 
             end_edit(true);
             match app(|a| ui::hit(a, x, y).map(|h| h.act.clone())).flatten() {
                 Some(what) => act(what),
-                // (A click beside the menu closes it.)
-                None => drop(app(|a| ui::menu(a, false))),
+                // (A click beside the menu, or a mod's question, closes it.)
+                None => drop(app(|a| {
+                    ui::menu(a, false);
+                    ui::mod_ask(a, None);
+                })),
             }
             0
         }

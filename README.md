@@ -22,7 +22,7 @@ game session ran.
 > approve the unauthorized distribution of protected material. The project has
 > no link to the game's developer or publisher.
 
-**Version 1.0.5-1.** Download `WelcomeToVice-Instalador.exe` from
+**Version 1.0.6.** Download `WelcomeToVice-Instalador.exe` from
 [Releases](https://github.com/oliedevofc/WelcomeToVice/releases): it installs
 the launcher, and the launcher downloads the engine (`WelcomeToVice-Motor.zip`)
 and checks every file it gets. The engine's and the launcher's code is in this
@@ -35,6 +35,11 @@ row, and redraws the F1 menu.
 
 1.0.5-1 adds the **F7 menu**: time and weather, teleport and the city's
 people and traffic, in the game's own look.
+
+1.0.6 fixes the launcher opening the game a second time when you close it,
+gives the launcher a **Mods** tab with a page for each mod, and turns the F7
+menu off by default (a switch in the launcher's Settings brings it back, now
+with more pages).
 
 ## How it works
 
@@ -67,12 +72,13 @@ flowchart LR
         <li><b>Controls</b> and <b>Keys</b>: mouse, aiming, driving, button prompts and each action's key.</li>
         <li><b>Pill</b>: the size of the performance pill and its alerts.</li>
       </ul>
-      <b>F7 menu</b> (or RB + down on a controller), new in 1.0.5-1: a panel at the left of the screen.
+      <b>F7 menu</b> (or RB + down on a controller): a panel at the left of the screen. Off by default since 1.0.6: turn it on in the launcher, <b>Settings</b>, <b>F7 menu</b>.
       <ul>
         <li><b>World</b>: the time of day (or a stopped clock) and the weather.</li>
         <li><b>Teleport</b>: the point marked on the map, known places and ten places of your own.</li>
         <li><b>City</b>: how many people and cars are on the streets.</li>
-        <li><b>Player</b>, <b>Vehicle</b> and <b>Weapons</b>: coming soon.</li>
+        <li><b>Player</b>: full health and invincibility; super jump and fast run are still experimental.</li>
+        <li><b>Search</b>, <b>Favorites</b> and <b>Scripts</b>. The rows marked as coming soon do nothing yet.</li>
       </ul>
       <br>
       <img src="https://raw.githubusercontent.com/oliedevofc/WelcomeToVice/imagens/readme/25_pill.jpg" alt="The performance pill (F3)">
@@ -135,11 +141,25 @@ better or worse session has a reason next to it.
   texture and memory settings fit a PC's graphics card. It is not an option.
 - **Screen**: borderless full screen or a window, and the window's size.
 - **Settings** has every engine option, with what each one does, and the few
-  project settings this engine reads: native keyboard and mouse, and skipping
-  the opening.
+  project settings this engine reads: the F7 menu, native keyboard and mouse,
+  and skipping the opening.
+- **Mods** (new in 1.0.6) lists the mods of
+  [PortWatch](https://portwatch-vi.xyz/mods/) that work on VODKA and come with
+  a ready DLL. Each has its logo and a page of its own, where you install,
+  update or remove it.
 - Works with a controller (Xbox or PlayStation), keyboard and mouse.
 - The background art comes from your copy of the game, read on the spot.
   Nothing from the game is in the launcher.
+
+### About mods
+
+The mods are other people's programs, and we do not check what they do. The
+launcher downloads each one from its author's GitHub and checks by SHA-256 that
+it is the same file. A mod may have a virus, or your antivirus may give a false
+positive, since mods change the game's memory: the launcher cannot tell which,
+and says so before every installation. It never turns the antivirus off: if a
+file is taken away, the installation stops. **Installing a mod is at your own
+risk.**
 
 ## How to play
 
@@ -159,9 +179,9 @@ flowchart LR
 2. In **To play**, see what is missing. Nothing is installed without your OK.
 3. On **Home**, click **Prepare all**. The launcher downloads VODKA's replacement
    shaders from VODKA's own Release (they do not ship with WelcomeToVice) and
-   prepares shaders and pipelines.
+   gets everything else ready.
 4. Click **Play**. The first session is slow while the engine records the
-   pipelines it meets; after you close the game, the launcher prepares them, so
+   pipelines it meets; it prepares them by itself when the game opens again, so
    the next session stutters less.
 5. In the game, **F1** opens the menu and **F3** shows the pill.
 

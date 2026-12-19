@@ -228,6 +228,30 @@ impl Canvas {
             }
         }
     }
+    /// The picture inside the box as it is (`cover`: filling it, cut at the sides), its corners rounded, and of it
+    /// only what is inside `within` (what the canvas is cut to, which is put back after).
+    pub fn picture(&self, image: &Image, (x, y, w, h): (f32, f32, f32, f32), r: f32, cover: bool, within: Option<(f32, f32, f32, f32)>) {
+        if self.0.is_null() || w <= 0.0 || h <= 0.0 {
+            return;
+        }
+        let (sx, sy) = (w / image.1 as f32, h / image.2 as f32);
+        let scale = if cover { sx.max(sy) } else { sx.min(sy) };
+        let (iw, ih) = (image.1 as f32 * scale, image.2 as f32 * scale);
+        let (ix, iy) = (x + (w - iw) / 2.0, y + (h - ih) / 2.0);
+        let (px, py, pw, ph) = if cover { (x, y, w, h) } else { (ix, iy, iw, ih) };
+        // SAFETY: the clip's path is made and freed here; the image lives on.
+        unsafe {
+            let path = Self::path(px, py, pw, ph, r);
+            GdipSetClipPath(self.0, path, CombineModeReplace);
+            if let Some((cx, cy, cw, ch)) = within {
+                GdipSetClipRect(self.0, cx, cy, cw, ch, CombineModeIntersect);
+            }
+            let (from_w, from_h, none) = (image.1 as f32, image.2 as f32, std::ptr::null_mut());
+            GdipDrawImageRectRect(self.0, image.0.cast(), ix, iy, iw, ih, 0.0, 0.0, from_w, from_h, UnitPixel, std::ptr::null(), 0, none);
+            GdipDeletePath(path);
+        }
+        self.clip(within);
+    }
     /// The picture covering the box (cut at the sides or at the top and bottom, never squeezed).
     pub fn cover(&self, image: &Image, (x, y, w, h): (f32, f32, f32, f32)) {
         let scale = (w / image.1 as f32).max(h / image.2 as f32);
@@ -248,6 +272,9 @@ impl Drop for Canvas {
 /// A picture in memory: its bitmap, width and height.
 pub struct Image(*mut GpBitmap, u32, u32);
 
+// SAFETY: GDI+ lets any thread use a bitmap, one at a time: one made on another thread is handed over behind a lock.
+unsafe impl Send for Image {}
+
 impl Image {
     fn blank(w: u32, h: u32) -> Option<Image> {
         let mut bmp = std::ptr::null_mut();
@@ -257,6 +284,10 @@ impl Image {
     }
     /// A picture from a file, copied to memory: the file is let go at once.
     pub fn load(path: &Path) -> Option<Image> {
+        Image::load_within(path, 8192, 8192)
+    }
+    /// The same, made smaller (never bigger) to be no more than `most_w` × `most_h`.
+    pub fn load_within(path: &Path, most_w: u32, most_h: u32) -> Option<Image> {
         let name = crate::pc::wide_path(path);
         let mut file = std::ptr::null_mut();
         // SAFETY: the name ends in zero; the file's bitmap is freed before returning.
@@ -267,11 +298,13 @@ impl Image {
             let (mut w, mut h) = (0u32, 0u32);
             GdipGetImageWidth(file.cast(), &mut w);
             GdipGetImageHeight(file.cast(), &mut h);
-            let copy = if (1..=8192).contains(&w) && (1..=8192).contains(&h) { Image::blank(w, h) } else { None };
+            let scale = (most_w as f32 / w.max(1) as f32).min(most_h as f32 / h.max(1) as f32).min(1.0);
+            let (to_w, to_h) = (((w as f32 * scale) as u32).max(1), ((h as f32 * scale) as u32).max(1));
+            let copy = if (1..=8192).contains(&w) && (1..=8192).contains(&h) { Image::blank(to_w, to_h) } else { None };
             if let Some(copy) = &copy {
                 let g = Canvas::image_canvas(copy);
                 if !g.0.is_null() {
-                    GdipDrawImageRectRect(g.0, file.cast(), 0.0, 0.0, w as f32, h as f32, 0.0, 0.0, w as f32, h as f32, UnitPixel, std::ptr::null(), 0, std::ptr::null_mut());
+                    GdipDrawImageRectRect(g.0, file.cast(), 0.0, 0.0, to_w as f32, to_h as f32, 0.0, 0.0, w as f32, h as f32, UnitPixel, std::ptr::null(), 0, std::ptr::null_mut());
                 }
             }
             GdipDisposeImage(file.cast());

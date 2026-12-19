@@ -15,6 +15,7 @@ use windows_sys::Win32::System::JobObjects::*;
 use windows_sys::Win32::System::Threading::CREATE_NO_WINDOW;
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
+use crate::gfx::Image;
 use crate::{gtavi, mods, pc, settings, update};
 
 /// NVIDIA's SDK, from NVIDIA's own release: the one version `streamline.rs` knows the structures of.
@@ -155,6 +156,9 @@ pub struct Shared {
     pub window: AtomicIsize,
     /// The Mods tab: PortWatch's catalogue and what is installed ([`mods`]).
     pub mods: Mutex<mods::Catalog>,
+    /// The mods' logos (by the mod's id) and the pictures of the page open (by address); none: it has none to show.
+    pub logos: Mutex<BTreeMap<String, Option<Image>>>,
+    pub shots: Mutex<BTreeMap<String, Option<Image>>>,
 }
 
 /// What [`Shared::look_news`] found (none: not looked yet).
@@ -235,6 +239,7 @@ impl Shared {
             }
             m.looking = true;
             m.seen = (0, 0);
+            lock(&self.logos).retain(|_, logo| logo.is_some());
             m.installed = mods::installed(state_dir);
             m.blocked = mods::blocked(state_dir);
         }
@@ -249,8 +254,44 @@ impl Shared {
         (m.list, m.looking) = (Some(list), false);
         m.installed = mods::installed(state_dir);
         m.blocked = mods::blocked(state_dir);
+        let list = m.list.as_ref().and_then(|l| l.as_ref().ok()).cloned().unwrap_or_default();
         drop(m);
         self.news();
+        self.look_logos(state_dir, &list);
+    }
+    /// The logos not looked at yet, six at a time: each mod's first picture that comes and can be shown.
+    fn look_logos(&self, state_dir: &Path, list: &[mods::Mod]) {
+        let next = std::sync::atomic::AtomicUsize::new(0);
+        std::thread::scope(|s| {
+            for _ in 0..6 {
+                s.spawn(|| {
+                    while let Some(m) = list.get(next.fetch_add(1, SeqCst)) {
+                        if lock(&self.logos).contains_key(&m.id) {
+                            continue;
+                        }
+                        let logo = m.logos.iter().find_map(|url| Image::load_within(&mods::picture(state_dir, url)?, 480, 330));
+                        lock(&self.logos).insert(m.id.clone(), logo);
+                        self.news();
+                    }
+                });
+            }
+        });
+    }
+    /// The pictures of a mod's page (those of the page before are let go).
+    pub fn look_shots(&self, state_dir: &Path, urls: &[String]) {
+        lock(&self.shots).retain(|url, _| urls.contains(url));
+        std::thread::scope(|s| {
+            for url in urls {
+                s.spawn(move || {
+                    if lock(&self.shots).contains_key(url) {
+                        return;
+                    }
+                    let shot = mods::picture(state_dir, url).and_then(|f| Image::load_within(&f, 1280, 720));
+                    lock(&self.shots).insert(url.clone(), shot);
+                    self.news();
+                });
+            }
+        });
     }
     /// A yes or no of the player's, from any thread.
     pub fn ask(&self, text: &str) -> bool {
@@ -446,8 +487,14 @@ impl Ctx {
             self.cache.display()
         )
     }
+    /// Whether the engine can be run only to make the pipelines and leave (`preparo=1` in its `motor.txt`). The
+    /// VODKA one cannot (19/12): it knows neither `LARP_PRELOAD=1` alone nor `VICTORY_PREPARO`, so "preparing" opened
+    /// a whole game, and closing it opened the real one, at every Jogar. It makes them itself as it opens.
+    pub fn prepares(&self) -> bool {
+        settings::engine_note(&self.root).get("preparo").is_some_and(|v| v == "1")
+    }
     pub fn warm_ready(&self) -> bool {
-        self.known() && self.warmed == self.warm_key()
+        self.known() && (!self.prepares() || self.warmed == self.warm_key())
     }
 }
 
@@ -1284,6 +1331,10 @@ impl Worker {
             self.say(Kind::Warn, "Ainda não há pipelines anotadas: jogue alguns minutos, feche o jogo e volte aqui.");
             return true;
         }
+        if !self.ctx.prepares() {
+            self.say(Kind::Good, "Este motor prepara as pipelines sozinho ao abrir o jogo: não há nada a fazer aqui.");
+            return true;
+        }
         let mut all = self.ctx.play_env();
         let Some(gtavi) = self.native_ready(&all) else { return false };
         if pc::testing() {
@@ -1581,18 +1632,22 @@ impl Worker {
             return self.bad(format!("Não consegui anotar o que foi posto: {e}. Nada ficou instalado."));
         }
         let _ = std::fs::remove_dir_all(&work);
-        lock(&self.shared.mods).installed = mods::installed(&state);
+        mods::unblock(&state, &m.id);
+        {
+            let mut c = lock(&self.shared.mods);
+            (c.installed, c.blocked) = (mods::installed(&state), mods::blocked(&state));
+        }
         self.say(Kind::Good, format!("{} instalado ({} arquivos em {}). Ele carrega na próxima vez que o jogo abrir.", m.name, done.len(), dir.display()));
         true
     }
 
-    /// A mod Windows' antivirus took a file of: noted, so the tab shows it blocked, and nothing left in place.
+    /// A mod Windows' antivirus took a file of: noted, so its page says it, and nothing left in place.
     fn antivirus(&mut self, m: &mods::Mod, rel: &str) -> bool {
         let state = self.ctx.state_dir.clone();
         mods::block(&state, &m.id);
         lock(&self.shared.mods).blocked = mods::blocked(&state);
         self.bad(format!(
-            "O antivírus do Windows apagou {rel} do mod {}: ele julgou o arquivo uma ameaça. Nada foi instalado, e o launcher não vai instalar este mod de novo. Não restaure o arquivo da quarentena.",
+            "O antivírus do Windows apagou {rel} do mod {}: ele julgou o arquivo uma ameaça. Nada foi instalado. Pode ser vírus ou falso positivo; o launcher não mexe no antivírus.",
             m.name
         ))
     }

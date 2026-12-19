@@ -429,12 +429,14 @@ fn hotkeys_and_menu(
 }
 
 /// The F7 menu's inputs held on the host's pads (joined) and keyboard: F7,
-/// the arrows, Enter, Backspace and Escape; the d-pad, the left stick, A, B
-/// and the right shoulder (RB + down opens and closes it).
+/// the arrows, Enter, Backspace, Escape and Tab; the d-pad, the left stick,
+/// A, B, Y and the right shoulder (RB + down opens and closes it; Tab and Y
+/// pin a row to Favoritos).
 fn trainer_held(pad: &PadState, keys: &[KeyState]) -> u32 {
     use crate::trainer as t;
-    const KEYS: [(u8, u32); 8] = [
+    const KEYS: [(u8, u32); 9] = [
         (0x76, t::TOGGLE),
+        (0x09, t::FAV),
         (0x26, t::UP),
         (0x28, t::DOWN),
         (0x25, t::LEFT),
@@ -443,7 +445,7 @@ fn trainer_held(pad: &PadState, keys: &[KeyState]) -> u32 {
         (0x08, t::BACK),
         (0x1B, t::BACK),
     ];
-    const BUTTONS: [(u32, u32); 7] = [(UP, t::UP), (DOWN, t::DOWN), (LEFT, t::LEFT), (RIGHT, t::RIGHT), (A, t::OK), (B, t::BACK), (RIGHT_SHOULDER, t::SHOULDER)];
+    const BUTTONS: [(u32, u32); 8] = [(UP, t::UP), (DOWN, t::DOWN), (LEFT, t::LEFT), (RIGHT, t::RIGHT), (A, t::OK), (B, t::BACK), (Y, t::FAV), (RIGHT_SHOULDER, t::SHOULDER)];
     let mut held = KEYS.iter().filter(|(vk, _)| keys.iter().any(|k| k.virtual_key == *vk)).fold(0, |all, (_, a)| all | a);
     held |= BUTTONS.iter().filter(|(bit, _)| pad.buttons & bit != 0).fold(0, |all, (_, a)| all | a);
     for (on, action) in [(pad.left_y > 0.5, t::UP), (pad.left_y < -0.5, t::DOWN), (pad.left_x < -0.5, t::LEFT), (pad.left_x > 0.5, t::RIGHT)] {
